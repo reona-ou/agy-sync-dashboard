@@ -10,7 +10,7 @@ A native Antigravity Auxiliary Pane plugin that reads local `~/.gemini/antigravi
 - **Active Sessions Context Monitor**: Displays all currently running conversations simultaneously (falling back to the most recent session when idle) with their context window limits (`maxContextTokens`) and current usage (exact measured `promptTokens + responseTokens` with local pre-flight estimate fallback during streaming), keeping concurrent sessions stably ordered without jumping and showing color-coded capacity meters.
 - **Multi-Period Usage & Cross-Filtering**: Both **Devices** and **Models** views break down usage across `5h` / `Today` / `7d` / `All` windows (using local 15-minute `bySlotModel` slices with fallbacks for older snapshots), let you cross-filter devices by active models or models by device, and distinguish reasoning tiers cleanly (`High`, `XHigh`, `Medium`, `Low`).
 - **Cohesive Visual Hierarchy & Branded Controls (pure CSS, zero dependencies, no build step)**: Midnight Nocturne dark and Opal Pearl light palettes built with `in oklab` layered tokens and native `@supports (appearance: base-select)` top-layer dropdowns. The 14-day trend uses a square-root scale plus peak and midpoint guide lines, and bars are keyboard-focusable. Text contrast meets WCAG AA (>=4.5:1), with `prefers-reduced-motion`, `forced-colors`, and a fluid narrow-pane layout verified down to 200px with zero horizontal overflow.
-- **Strictly Isolated Conda Environment**: Includes a minimal `environment.yml` (`agy_sync_dashboard`, containing only an isolated Python 3.10+ runtime). `install.ps1`, `install.sh`, and `manage.py` automatically create and run inside `agy_sync_dashboard` so system Python and other Conda environments stay untouched.
+- **Zero Python / Conda Dependencies**: Both the installers (`install.ps1` / `install.sh`) and lifecycle manager (`manage.mjs`) run purely on Node.js standard built-ins, automatically reusing Antigravity's bundled Node (`agy-node` / `v22.5+`) without touching system Python, Conda, or installing `node_modules`.
 - **Trilingual UI & Config (`zh-CN` / `en` / `ja`)**: Full Simplified Chinese, English, and Japanese support across the frontend UI, settings persistence, and native folder picker dialogs, with instant live preview when switching languages.
 - **Built-In Visual Settings Page (Blank Out-of-the-Box)**: Fresh installs ship with all personal sync paths, device overrides, and WebDAV credentials left blank (`local-only` mode by default). Configure anytime in the **Settings** tab (or `http://127.0.0.1:17920/settings`):
   - **Sync Folder (Syncthing / Cloud Drive)**: Native OS folder picker button and one-click read/write test.
@@ -18,7 +18,7 @@ A native Antigravity Auxiliary Pane plugin that reads local `~/.gemini/antigravi
   - **Folder + WebDAV Dual Transport**, or **Local Only** mode when offline.
   - **Custom Refresh Interval**: Configurable `3s – 86400s` refresh cycle combined with local DB/sync-folder watchers and a lightweight `/api/version` heartbeat.
 - **5h / Weekly Quota Capacity & Runway Forecast**: Aggregates current- and previous-cycle usage across all synced devices per model family (`Gemini`, `Claude / GPT`, `Argon`), estimating remaining token capacity and combined burn-rate runway.
-- **Zero External Runtime Dependencies**: Uses only Antigravity's bundled Node.js (`node:sqlite` + built-in `fetch`) and Python 3.10+ standard library inside `agy_sync_dashboard`.
+- **Zero External Runtime Dependencies**: Uses only Antigravity's bundled Node.js (`node:sqlite` + built-in `fetch`)—no `npm install`, Python, or Conda required.
 - **Append-Only Per-Device Snapshots (No Overwrite Conflicts)**:
   - Each machine only writes its own `devices/<deviceId>.json` (atomic `.syncthing.*.tmp` rename for folders; `PUT` + ETag caching for WebDAV).
   - Automatically ignores temporary and `.sync-conflict` files, and deduplicates locally by `responseId` / `messageId`.
@@ -28,29 +28,27 @@ A native Antigravity Auxiliary Pane plugin that reads local `~/.gemini/antigravi
 
 ## Requirements
 
-1. **Antigravity Desktop Client** (bundles Node.js `v22.5+` / `v24+`)
-2. **Conda (Miniconda / Anaconda / Miniforge)** (Recommended: installers automatically create and use `agy_sync_dashboard`; falls back to system Python `3.10+` if `--no-conda` / `-NoConda` is used or Conda is absent)
-3. **Syncthing / Cloud Drive folder or WebDAV server** (Optional; starts cleanly in `local-only` mode without any configuration)
+1. **Antigravity Desktop Client** (bundles Node.js `v22.5+` / `v24+`; or standalone Node.js `v22.5+` if running outside Antigravity)
+2. **Syncthing / Cloud Drive folder or WebDAV server** (Optional; starts cleanly in `local-only` mode without any configuration)
 
 ---
 
 ## 🤖 AI Agent One-Click Deployment Prompt (Copy & Paste)
 
-Send the following prompt to an AI Agent on any new machine to deploy cleanly into an isolated `agy_sync_dashboard` Conda environment with **all personal settings left blank**:
+Send the following prompt to an AI Agent on any new machine to deploy cleanly with **zero Python / Conda dependencies** (reusing Antigravity's bundled Node or Node.js `v22.5+`) and **all personal settings left blank**:
 
 ```text
 Please deploy the agy-sync-dashboard plugin for me by following these exact rules:
-1. Strict environment isolation: Do NOT use system Python or modify my `base` or any other existing Conda environment. After cloning, use the repository's `environment.yml` to create or reuse the isolated Conda environment `agy_sync_dashboard` (Python 3.10+ only).
+1. Zero Python / Conda setup: This project installs and runs purely on Node.js (reusing Antigravity's bundled `agy-node` or system Node.js 22.5+); do NOT create any Python/Conda environment or install global packages.
 2. Clone the repository into a clean local directory (or pull latest `main` if already present):
    - Prefer `gh repo clone reona-ou/agy-sync-dashboard` or `git clone https://github.com/reona-ou/agy-sync-dashboard.git`
 3. Keep all personal configuration blank: Do NOT pass any personal syncDir, deviceName override, or WebDAV credentials; install with default `local-only` settings.
    - Windows (PowerShell): `.\install.ps1`
    - macOS / Linux (Bash): `chmod +x install.sh && ./install.sh`
-4. Run the full test suite and status check inside the `agy_sync_dashboard` environment:
-   - `conda run -n agy_sync_dashboard python -m unittest discover -s tests`
+4. Run the full test suite and status check:
    - `npm test`
-   - `conda run -n agy_sync_dashboard python manage.py status`
-5. Report back with the test results, plugin install path, and isolation status from `status`, and remind me to restart the Antigravity desktop client once and configure my Sync Folder / WebDAV and preferred language (`zh-CN` / `en` / `ja`) in the sidecar Settings tab.
+   - `node manage.mjs status`
+5. Report back with the test results, plugin install path, and Node runtime info from `status`, and remind me to restart the Antigravity desktop client once and configure my Sync Folder / WebDAV and preferred language (`zh-CN` / `en` / `ja`) in the sidecar Settings tab.
 ```
 
 ---
@@ -69,14 +67,14 @@ git clone https://github.com/reona-ou/agy-sync-dashboard.git
 cd agy-sync-dashboard
 ```
 
-### Step 2: Create Isolated Environment & Install Plugin
+### Step 2: Install & Enable Plugin
 
-The install scripts detect Conda automatically, create `agy_sync_dashboard` from `environment.yml` if missing, install the plugin, and run an initial local scan.
+The install scripts automatically detect Antigravity's bundled Node (`agy-node` / `node.exe`) or system Node.js `22.5+`, install and enable the plugin, and run an initial local scan.
 
 #### Windows (PowerShell)
 
 ```powershell
-# Creates isolated Conda env `agy_sync_dashboard`, installs plugin, and runs initial sync (all personal settings blank)
+# Installs plugin and runs initial sync (all personal settings blank)
 .\install.ps1
 
 # Optional: specify UI language (zh-CN / en / ja), sync folder, or device name
@@ -93,22 +91,18 @@ chmod +x install.sh
 ./install.sh --language en --sync-dir "$HOME/Sync/agy-sync-dashboard" --device-name "Linux-Desktop"
 ```
 
-#### Manual Conda + `manage.py`
+#### Manual `manage.mjs` Usage
 
 ```bash
-conda env create -f environment.yml -y
-conda activate agy_sync_dashboard
-python manage.py install
-python manage.py sync
-python manage.py status
+node manage.mjs install
+node manage.mjs sync
+node manage.mjs status
 ```
-
-> **Note**: Even if you run `python manage.py <cmd>` from outside `agy_sync_dashboard`, `manage.py` automatically detects (or creates) the `agy_sync_dashboard` Conda environment and re-executes inside it (pass `--no-conda` to opt out).
 
 ### Step 3: Configure Sync Transport & Language in the UI
 
 1. Fully restart the **Antigravity** desktop client once after installing or updating.
-2. Open **AGY Sync Dashboard** in the right Auxiliary Pane and switch to the **Settings** tab (or run `conda run -n agy_sync_dashboard python manage.py preview` and open `http://127.0.0.1:17920/settings`):
+2. Open **AGY Sync Dashboard** in the right Auxiliary Pane and switch to the **Settings** tab (or run `node manage.mjs preview` and open `http://127.0.0.1:17920/settings`):
    - **Language**: Switch freely between `简体中文`, `English`, and `日本語`.
    - **Sync Folder**: Click **Browse…** (or enter a path such as `D:\Sync\agy-sync-dashboard` / `~/Sync/agy-sync-dashboard`), click **Test Folder**, then click **Save & Sync Now**.
    - **WebDAV**: Select `WebDAV` or `Folder + WebDAV`, fill or pick a preset URL, remote subdirectory (`/agy-sync-dashboard`), username, and app password, click **Test Connection**, and save (leave the password field blank on later edits to keep the saved credential).
@@ -119,33 +113,27 @@ python manage.py status
 ## Daily Management & Testing Commands
 
 ```bash
-conda activate agy_sync_dashboard
-
-# Create or verify the isolated Conda environment
-python manage.py ensure-env
-
-# Inspect install status, isolated Python path, sync config, deviceId, and peer snapshots
-python manage.py status
+# Inspect install status, Node executable, sync config, deviceId, and peer snapshots
+node manage.mjs status
 
 # Trigger a one-shot local DB scan and sync
-python manage.py sync
+node manage.mjs sync
 
 # Launch standalone HTTP preview server (http://127.0.0.1:17920)
-python manage.py preview --port 17920
+node manage.mjs preview --port 17920
 
-# Run all Python and Node.js unit tests
-python -m unittest discover -s tests
+# Run all unit tests
 npm test
 
 # Disable plugin (keeps settings and synced data)
-python manage.py disable
+node manage.mjs disable
 
 # Re-enable plugin
-python manage.py enable
+node manage.mjs enable
 
 # Update plugin after pulling new commits (preserves deviceId & settings)
 git pull
-python manage.py install
+node manage.mjs install
 ```
 
 ---
@@ -153,18 +141,12 @@ python manage.py install
 ## Uninstall
 
 ```bash
-conda activate agy_sync_dashboard
-
 # Remove plugin files from ~/.gemini/config/plugins/agy-sync-dashboard
 # Preserves local device.json/config.json and shared devices/*.json by default
-python manage.py uninstall
+node manage.mjs uninstall
 
 # Also remove local device/config state (never deletes shared syncDir or WebDAV files)
-python manage.py uninstall --purge-data
-
-# Optionally remove the isolated Conda environment
-conda deactivate
-conda env remove -n agy_sync_dashboard -y
+node manage.mjs uninstall --purge-data
 ```
 
 > If Antigravity is running on Windows and holds a lock on the sidecar folder during uninstall, close Antigravity and run `uninstall` once more.
