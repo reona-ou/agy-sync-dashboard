@@ -5,7 +5,6 @@ export const WINDOW_5H_MS = 5 * 60 * 60 * 1000;
 export const WINDOW_7D_MS = 7 * 24 * 60 * 60 * 1000;
 
 const CYCLE_JITTER_TOL_MS = 10 * 60_000;
-const CYCLE_DRIFT_WRITE_MS = 60_000;
 const FLOATING_IDLE_TOL_MS = 5 * 60_000;
 const MAX_STORED_CYCLES = 12;
 
@@ -144,200 +143,9 @@ export function mergeCalibrationMaps(...maps) {
   return merged;
 }
 
-function recordObservedCycle(calCycles, startMs, endMs, durationMs, nowMs) {
-  const next = calCycles.map((c) => ({ ...c }));
-  let dirty = false;
-
-  const idx = next.findIndex((c) => Math.abs(c.endMs - endMs) <= CYCLE_JITTER_TOL_MS);
-  if (idx >= 0) {
-    const existing = next[idx];
-    if (
-      Math.abs(existing.endMs - endMs) > CYCLE_DRIFT_WRITE_MS ||
-      Math.abs(existing.startMs - startMs) > CYCLE_DRIFT_WRITE_MS
-    ) {
-      next[idx] = { startMs, endMs };
-      dirty = true;
-    }
-  } else {
-    // If an earlier tracked cycle was interrupted by a non-regular/early reset, clamp its endMs to startMs.
-    for (let i = 0; i < next.length; i++) {
-      const prev = next[i];
-      if (prev.startMs < startMs && prev.endMs > startMs + CYCLE_JITTER_TOL_MS && endMs > prev.endMs + CYCLE_JITTER_TOL_MS) {
-        next[i] = { startMs: prev.startMs, endMs: startMs };
-        dirty = true;
-      }
-    }
-    next.push({ startMs, endMs });
-    dirty = true;
-  }
-
-  const normalized = normalizeStoredCycles(next);
-  const cutoffMs = nowMs - TIMELINE_RETENTION_MS - durationMs;
-  const pruned = normalized.filter((c) => c.endMs >= cutoffMs).slice(-MAX_STORED_CYCLES);
-  if (pruned.length !== next.length) {
-    dirty = true;
-  }
-  return { cycles: pruned, dirty };
-}
-
-function hasUsageInBucketMap(bucketMap, unitMs, family, afterMs, beforeMs) {
-  for (const [key, famMap] of Object.entries(bucketMap || {})) {
-    const idx = Number(key);
-    if (!Number.isFinite(idx)) continue;
-    const unitStart = idx * unitMs;
-    const unitEnd = unitStart + unitMs;
-    if (unitStart < afterMs || unitEnd > beforeMs) continue;
-    if (Number(famMap?.[family]?.totalTokens || 0) > 0) return true;
-  }
-  return false;
-}
-
-function hasIntermediateSlotUsage(timeline, family, afterMs, beforeMs) {
-  return (
-    hasUsageInBucketMap(timeline.byMinute, MINUTE_MS, family, afterMs, beforeMs) ||
-    hasUsageInBucketMap(timeline.slotSource, SLOT_MS, family, afterMs, beforeMs)
-  );
-}
-
-function pushBucketIntervals(out, bucketMap, unitMs, family, minStartMs, cycleStartMs) {
-  for (const [key, famMap] of Object.entries(bucketMap || {})) {
-    const idx = Number(key);
-    if (!Number.isFinite(idx)) continue;
-    if (Number(famMap?.[family]?.totalTokens || 0) <= 0) continue;
-    const start = idx * unitMs;
-    const end = start + unitMs;
-    if (start < minStartMs || end > cycleStartMs) continue;
-    out.push({ start, end });
-  }
-}
-
-function collectPreCycleSlots(timeline, family, minStartMs, cycleStartMs) {
-  const raw = [];
-  pushBucketIntervals(raw, timeline.byMinute, MINUTE_MS, family, minStartMs, cycleStartMs);
-  pushBucketIntervals(raw, timeline.slotSource, SLOT_MS, family, minStartMs, cycleStartMs);
-  if (!raw.length) return [];
-
-  raw.sort((a, b) => (a.start !== b.start ? a.start - b.start : a.end - b.end));
-  const merged = [raw[0]];
-  for (let i = 1; i < raw.length; i++) {
-    const prev = merged[merged.length - 1];
-    const curr = raw[i];
-    if (curr.start <= prev.end) {
-      prev.end = Math.max(prev.end, curr.end);
-    } else {
-      merged.push(curr);
-    }
-  }
-  return merged;
-}
-
-function reconstructPrevCycleFromSlots(activeSlots, cycleStartMs, durationMs, hasCleanAnchorAtZero = false) {
-  if (!activeSlots.length) return null;
-
-  let anchorIdx = hasCleanAnchorAtZero ? 0 : -1;
-  for (let i = activeSlots.length - 1; i >= 1; i--) {
-    if (activeSlots[i].start - activeSlots[i - 1].end >= durationMs) {
-      anchorIdx = i;
-      break;
-    }
-  }
-
-  if (anchorIdx !== -1) {
-    let simStart = activeSlots[anchorIdx].start;
-    let simEnd = simStart + durationMs;
-    for (let j = anchorIdx + 1; j < activeSlots.length; j++) {
-      const s = activeSlots[j];
-      if (s.start >= simEnd) {
-        if (cycleStartMs - simEnd <= CYCLE_JITTER_TOL_MS) {
-          simEnd = cycleStartMs;
-          simStart = simEnd - durationMs;
-          break;
-        }
-        simStart = s.start;
-        simEnd = Math.min(s.start + durationMs, cycleStartMs);
-      }
-    }
-    if (simEnd > cycleStartMs) {
-      if (simEnd - cycleStartMs <= CYCLE_JITTER_TOL_MS) {
-        simEnd = cycleStartMs;
-        simStart = simEnd - durationMs;
-      } else {
-        simEnd = cycleStartMs;
-      }
-    }
-    return { startMs: simStart, endMs: simEnd, source: 'timeline' };
-  }
-
-  const lastSlot = activeSlots[activeSlots.length - 1];
-  if (cycleStartMs - lastSlot.end > CYCLE_JITTER_TOL_MS) {
-    return {
-      startMs: lastSlot.end - durationMs,
-      endMs: lastSlot.end,
-      source: 'timeline',
-    };
-  }
-
-  return {
-    startMs: cycleStartMs - durationMs,
-    endMs: cycleStartMs,
-    source: 'adjacent',
-  };
-}
-
-function resolvePreviousCycleWindow({
-  calCycles,
-  timeline,
-  family,
-  cycleStartMs,
-  cycleEndMs,
-  isLockedCurrent,
-  durationMs,
-}) {
-  let latestPrev = null;
-  for (let i = calCycles.length - 1; i >= 0; i--) {
-    const c = calCycles[i];
-    if (isLockedCurrent && Math.abs(c.endMs - cycleEndMs) <= CYCLE_JITTER_TOL_MS) continue;
-    if (c.endMs <= cycleStartMs + CYCLE_JITTER_TOL_MS) {
-      latestPrev = c;
-      break;
-    }
-  }
-
-  let searchMinMs = -Infinity;
-  if (latestPrev) {
-    const gapMs = cycleStartMs - latestPrev.endMs;
-    const isStale = gapMs >= durationMs && hasIntermediateSlotUsage(timeline, family, latestPrev.endMs, cycleStartMs);
-    if (!isStale) {
-      const clampedEnd = Math.min(latestPrev.endMs, cycleStartMs);
-      const clampedStart = Math.min(latestPrev.startMs, clampedEnd);
-      return {
-        startMs: clampedStart,
-        endMs: clampedEnd,
-        source: 'recorded',
-      };
-    }
-    searchMinMs = latestPrev.endMs;
-  }
-
-  const preSlots = collectPreCycleSlots(timeline, family, searchMinMs, cycleStartMs);
-  const reconstructed = reconstructPrevCycleFromSlots(
-    preSlots,
-    cycleStartMs,
-    durationMs,
-    Number.isFinite(searchMinMs)
-  );
-  if (reconstructed) return reconstructed;
-
-  return {
-    startMs: cycleStartMs - durationMs,
-    endMs: cycleStartMs,
-    source: 'adjacent',
-  };
-}
-
 /**
  * Compute per-window token usage, remaining capacity estimates, and combined
- * (current + previous cycle) burn rate & runway forecasts.
+ * (current cycle + rolling prior window) burn rate & runway forecasts.
  */
 export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbes = null, nowMs = Date.now() }) {
   if (!quota || !Array.isArray(quota.groups) || !quota.groups.length) {
@@ -398,8 +206,6 @@ export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbe
         }
       }
 
-      const isLockedCurrent = hasReset && !isFloatingIdle;
-
       const cycleEndMs = rawCycleEndMs;
       const cycleStartMs = isFloatingIdle ? nowMs : rawCycleStartMs;
       const elapsedMs = isFloatingIdle
@@ -413,30 +219,11 @@ export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbe
         : rawCurrUsed;
 
       const calEntry = calibration?.[calKey];
-      let calCycles = normalizeStoredCycles(calEntry?.cycles);
       let nextCalEntry = calEntry && typeof calEntry === 'object' ? { ...calEntry } : {};
       let calDirty = false;
 
-      if (isLockedCurrent) {
-        const recorded = recordObservedCycle(calCycles, cycleStartMs, cycleEndMs, durationMs, nowMs);
-        calCycles = recorded.cycles;
-        if (recorded.dirty) {
-          nextCalEntry.cycles = calCycles;
-          calDirty = true;
-        }
-      }
-
-      const prevWindow = resolvePreviousCycleWindow({
-        calCycles,
-        timeline,
-        family,
-        cycleStartMs,
-        cycleEndMs,
-        isLockedCurrent,
-        durationMs,
-      });
-      const prevStartMs = prevWindow.startMs;
-      const prevEndMs = prevWindow.endMs;
+      const prevStartMs = cycleStartMs - durationMs;
+      const prevEndMs = cycleStartMs;
       const prevUsed = sumWindowFromTimeline(timeline, family, prevStartMs, prevEndMs);
 
       let estimatedCapacityTokens = null;
@@ -529,7 +316,7 @@ export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbe
           cycleActive: !isFloatingIdle,
           prevCycleStartMs: prevStartMs,
           prevCycleEndMs: prevEndMs,
-          prevCycleSource: prevWindow.source,
+          prevCycleSource: 'adjacent',
           currUsedTokens: currTokens,
           currNonCacheTokens: currUsed.nonCacheTokens,
           currInputTokens: currUsed.inputTokens,

@@ -28,28 +28,19 @@
       quotaDisabled: '不可用',
       fcCurrUsed: (v) => `本周期 ${v}`,
       fcCurrCache: (v) => `本周期命中 ${v}`,
-      fcPrevCacheTip: (v) => `上周期缓存命中率：${v}`,
-      fcPrevUsed: (v) => `上周期 ${v}`,
-      fcPrevEstUsed: (v) => `上周期(估) ${v}`,
-      fcPrior5hUsed: (v) => `本周期前5h ${v}`,
-      fcPrior7dUsed: (v) => `本周期前7天 ${v}`,
+      fcPrevCacheTip: (v, isWeekly) => `${isWeekly ? '上周' : '前5h'}缓存命中率：${v}`,
+      fcPrior5hUsed: (v) => `前5h用量 ${v}`,
+      fcPrior7dUsed: (v) => `上周用量 ${v}`,
       fcCurrCycleTip: (range, active) => (active ? `本周期区间：${range}` : '本周期尚未开始'),
-      fcPrevCycleTip: (range, srcLabel) => `统计区间：${range}${srcLabel ? `（${srcLabel}）` : ''}`,
-      fcPrevCycleSource: {
-        recorded: '已记录上周期',
-        timeline: '时间线推算',
-        adjacent: '本周期前窗口',
-      },
+      fcPrevCycleTip: (range) => `统计区间：${range}`,
       fcEstRem: (v) => `预计剩余 ~${v}`,
       fcEstRemNone: '预计剩余 --',
       fcRateBasis: {
-        'curr+prev': '当前+上周期',
         curr: '当前周期',
-        prev: '上周期',
-        'curr+prior5h': '当前+本周期前5h',
-        prior5h: '本周期前5h',
-        'curr+prior7d': '当前+本周期前7天',
-        prior7d: '本周期前7天',
+        'curr+prior5h': '本周期+前5h',
+        prior5h: '前5h',
+        'curr+prior7d': '本周期+上周',
+        prior7d: '上周',
         none: '无消耗',
       },
       fcRunwaySafe: (d) => `可用 ~${d}（可撑至重置）`,
@@ -211,28 +202,19 @@
       quotaDisabled: 'Unavailable',
       fcCurrUsed: (v) => `Curr ${v}`,
       fcCurrCache: (v) => `Cache ${v}`,
-      fcPrevCacheTip: (v) => `Prev cycle cache hit: ${v}`,
-      fcPrevUsed: (v) => `Prev ${v}`,
-      fcPrevEstUsed: (v) => `Prev (est.) ${v}`,
-      fcPrior5hUsed: (v) => `Prior 5h ${v}`,
-      fcPrior7dUsed: (v) => `Prior 7d ${v}`,
+      fcPrevCacheTip: (v, isWeekly) => `${isWeekly ? 'Last 7d' : 'Prev 5h'} cache hit: ${v}`,
+      fcPrior5hUsed: (v) => `Prev 5h ${v}`,
+      fcPrior7dUsed: (v) => `Last 7d ${v}`,
       fcCurrCycleTip: (range, active) => (active ? `Current cycle: ${range}` : 'Current cycle not started yet'),
-      fcPrevCycleTip: (range, srcLabel) => `Window: ${range}${srcLabel ? ` (${srcLabel})` : ''}`,
-      fcPrevCycleSource: {
-        recorded: 'recorded cycle',
-        timeline: 'estimated from timeline',
-        adjacent: 'window before current cycle',
-      },
+      fcPrevCycleTip: (range) => `Window: ${range}`,
       fcEstRem: (v) => `Est. left ~${v}`,
       fcEstRemNone: 'Est. left --',
       fcRateBasis: {
-        'curr+prev': 'curr+prev cycles',
         curr: 'current cycle',
-        prev: 'previous cycle',
-        'curr+prior5h': 'curr+prior 5h',
-        prior5h: 'prior 5h',
-        'curr+prior7d': 'curr+prior 7d',
-        prior7d: 'prior 7d',
+        'curr+prior5h': 'curr+prev 5h',
+        prior5h: 'prev 5h',
+        'curr+prior7d': 'curr+last 7d',
+        prior7d: 'last 7d',
         none: 'no usage',
       },
       fcRunwaySafe: (d) => `~${d} left (lasts past reset)`,
@@ -394,28 +376,19 @@
       quotaDisabled: '利用不可',
       fcCurrUsed: (v) => `今周期 ${v}`,
       fcCurrCache: (v) => `キャッシュ ${v}`,
-      fcPrevCacheTip: (v) => `前周期キャッシュヒット率: ${v}`,
-      fcPrevUsed: (v) => `前周期 ${v}`,
-      fcPrevEstUsed: (v) => `前周期(推定) ${v}`,
-      fcPrior5hUsed: (v) => `直前5h ${v}`,
-      fcPrior7dUsed: (v) => `直前7日 ${v}`,
+      fcPrevCacheTip: (v, isWeekly) => `${isWeekly ? '先週' : '前5h'}キャッシュヒット率: ${v}`,
+      fcPrior5hUsed: (v) => `前5h ${v}`,
+      fcPrior7dUsed: (v) => `先週 ${v}`,
       fcCurrCycleTip: (range, active) => (active ? `今周期の範囲: ${range}` : '今周期はまだ開始されていません'),
-      fcPrevCycleTip: (range, srcLabel) => `集計区間: ${range}${srcLabel ? `（${srcLabel}）` : ''}`,
-      fcPrevCycleSource: {
-        recorded: '記録済み前周期',
-        timeline: '履歴から推定',
-        adjacent: '今周期の直前ウィンドウ',
-      },
+      fcPrevCycleTip: (range) => `集計区間: ${range}`,
       fcEstRem: (v) => `推定残量 ~${v}`,
       fcEstRemNone: '推定残量 --',
       fcRateBasis: {
-        'curr+prev': '今周期+前周期',
         curr: '今周期',
-        prev: '前周期',
-        'curr+prior5h': '今周期+直前5h',
-        prior5h: '直前5h',
-        'curr+prior7d': '今周期+直前7日',
-        prior7d: '直前7日',
+        'curr+prior5h': '今周期+前5h',
+        prior5h: '前5h',
+        'curr+prior7d': '今周期+先週',
+        prior7d: '先週',
         none: '消費なし',
       },
       fcRunwaySafe: (d) => `残り ~${d}（リセットまで持続）`,
@@ -1167,17 +1140,9 @@
         const fc = win.forecast;
         if (fc) {
           const prevValText = fmtTokens(fc.prevUsedTokens || 0);
-          const prevSrc = fc.prevCycleSource || 'adjacent';
           const isWeekly = fc.kind === 'weekly';
           const currStr = dict.fcCurrUsed(fmtTokens(fc.currUsedTokens || 0));
-          const prevStr =
-            prevSrc === 'recorded'
-              ? dict.fcPrevUsed(prevValText)
-              : prevSrc === 'timeline'
-                ? dict.fcPrevEstUsed(prevValText)
-                : isWeekly
-                  ? dict.fcPrior7dUsed(prevValText)
-                  : dict.fcPrior5hUsed(prevValText);
+          const prevStr = isWeekly ? dict.fcPrior7dUsed(prevValText) : dict.fcPrior5hUsed(prevValText);
           const remStr =
             fc.estimatedRemainingTokens !== null && fc.estimatedRemainingTokens !== undefined
               ? dict.fcEstRem(fmtTokens(fc.estimatedRemainingTokens))
@@ -1202,7 +1167,7 @@
           }
 
           let rateBasisKey = fc.rateSource || 'none';
-          if (prevSrc === 'adjacent' && (rateBasisKey === 'curr+prev' || rateBasisKey === 'prev')) {
+          if (rateBasisKey === 'curr+prev' || rateBasisKey === 'prev') {
             rateBasisKey =
               rateBasisKey === 'curr+prev'
                 ? isWeekly
@@ -1218,15 +1183,14 @@
           const currRange = fmtCycleRange(fc.cycleStartMs, fc.cycleEndMs);
           const currTip = currRange ? dict.fcCurrCycleTip(currRange, fc.cycleActive !== false) : '';
           const prevRange = fmtCycleRange(fc.prevCycleStartMs, fc.prevCycleEndMs);
-          const prevSrcLabel = dict.fcPrevCycleSource?.[fc.prevCycleSource] || '';
-          const prevTip = prevRange ? dict.fcPrevCycleTip(prevRange, prevSrcLabel) : '';
+          const prevTip = prevRange ? dict.fcPrevCycleTip(prevRange) : '';
 
           const currCacheEl =
             fc.currCacheHitRate !== null && fc.currCacheHitRate !== undefined
               ? el('span', {
                   text: dict.fcCurrCache(fmtPct(fc.currCacheHitRate)),
                   ...(fc.prevCacheHitRate !== null && fc.prevCacheHitRate !== undefined
-                    ? { title: dict.fcPrevCacheTip(fmtPct(fc.prevCacheHitRate)) }
+                    ? { title: dict.fcPrevCacheTip(fmtPct(fc.prevCacheHitRate), isWeekly) }
                     : {}),
                 })
               : null;
