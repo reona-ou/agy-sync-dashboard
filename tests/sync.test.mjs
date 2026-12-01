@@ -1303,25 +1303,19 @@ test('parseRpcGeneratorContext and mergeDeviceSnapshots distinguish High vs XHig
   assert.equal(flash.totalTokens, 3000);
 });
 
-test('buildQuotaForecasts resolves actual previous cycle across idle gaps via recorded cycles and timeline reconstruction', () => {
+test('buildQuotaForecasts uses rolling prior 7d / 5h window for previous usage', () => {
   const slotOf = (ms) => String(Math.floor(ms / SLOT_MS));
   const nowMs = Math.floor(Date.UTC(2026, 10, 21, 12, 0, 0) / SLOT_MS) * SLOT_MS;
 
-  // Scenario 1: Weekly cycle with a 3-day idle gap between prevCycle and currCycle.
-  // Prev cycle: [now - 11d, now - 4d], active at day -10.5 (early) and day -5 (late).
-  // Idle gap: [now - 4d, now - 1d] (3 days).
-  // Curr cycle: [now - 1d, now + 6d].
-  // Naive [currStart - 7d, currStart] = [now - 8d, now - 1d] would miss day -10.5!
-  const prevCycleStart = nowMs - 11 * 86400_000;
-  const prevCycleEnd = nowMs - 4 * 86400_000;
+  // Scenario 1: Weekly window sums rolling prior 7d [currCycleStart - 7d, currCycleStart]
   const currCycleStart = nowMs - 1 * 86400_000;
   const currCycleEnd = currCycleStart + WINDOW_7D_MS;
 
   const mergedWeekly = {
     bySlot: {
-      // Early part of previous cycle (10.5d ago, outside [currStart - 7d, currStart])
+      // Older than [currCycleStart - 7d, currCycleStart] (10.5d ago) -> excluded
       [slotOf(nowMs - 10.5 * 86400_000)]: { gemini: { totalTokens: 400_000, nonCacheTokens: 40_000, generations: 4 } },
-      // Late part of previous cycle (5d ago)
+      // Inside rolling prior 7d (5d ago) -> included
       [slotOf(nowMs - 5 * 86400_000)]: { gemini: { totalTokens: 300_000, nonCacheTokens: 30_000, generations: 3 } },
       // Current cycle usage
       [slotOf(nowMs - 6 * 3600_000)]: { gemini: { totalTokens: 120_000, nonCacheTokens: 12_000, generations: 2 } },
@@ -1350,30 +1344,20 @@ test('buildQuotaForecasts resolves actual previous cycle across idle gaps via re
     ],
   };
 
-  // 1a) With persisted recorded previous cycle in calibration
-  const { quota: resRecorded, calibrationUpdates: updRecorded } = buildQuotaForecasts({
+  const { quota: resWeekly } = buildQuotaForecasts({
     quota: quotaWeekly,
     merged: mergedWeekly,
-    calibration: {
-      'acc-gap:gemini:weekly': {
-        capacityTokens: 1_000_000,
-        updatedAt: nowMs - 5 * 86400_000,
-        cycles: [{ startMs: prevCycleStart, endMs: prevCycleEnd }],
-      },
-    },
+    calibration: {},
     nowMs,
   });
-  const fcRec = resRecorded.groups[0].windows[0].forecast;
-  assert.equal(fcRec.prevCycleSource, 'recorded');
-  assert.equal(fcRec.prevCycleStartMs, prevCycleStart);
-  assert.equal(fcRec.prevCycleEndMs, prevCycleEnd);
-  assert.equal(fcRec.prevUsedTokens, 700_000);
-  assert.equal(fcRec.currUsedTokens, 120_000);
-  // Persists both prevCycle and newly observed currCycle
-  assert.equal(updRecorded['acc-gap:gemini:weekly'].cycles.length, 2);
-  assert.equal(updRecorded['acc-gap:gemini:weekly'].capacityTokens, 1_000_000);
+  const fcWeekly = resWeekly.groups[0].windows[0].forecast;
+  assert.equal(fcWeekly.prevCycleSource, 'adjacent');
+  assert.equal(fcWeekly.prevCycleStartMs, currCycleStart - WINDOW_7D_MS);
+  assert.equal(fcWeekly.prevCycleEndMs, currCycleStart);
+  assert.equal(fcWeekly.prevUsedTokens, 300_000);
+  assert.equal(fcWeekly.currUsedTokens, 120_000);
 
-  // 1b) Floating idle state (quota reset to 100%, no new cycle started yet) keeps recorded prevCycle
+  // 1b) Floating idle state (quota reset to 100%, no new cycle started yet) uses [nowMs - 7d, nowMs]
   const { quota: resFloating } = buildQuotaForecasts({
     quota: {
       ...quotaWeekly,
@@ -1401,43 +1385,24 @@ test('buildQuotaForecasts resolves actual previous cycle across idle gaps via re
       },
       legacyByDate: {},
     },
-    calibration: {
-      'acc-gap:gemini:weekly': {
-        capacityTokens: 1_000_000,
-        cycles: [{ startMs: prevCycleStart, endMs: prevCycleEnd }],
-      },
-    },
+    calibration: {},
     nowMs,
   });
   const fcFloat = resFloating.groups[0].windows[0].forecast;
   assert.equal(fcFloat.cycleActive, false);
   assert.equal(fcFloat.currUsedTokens, 0);
-  assert.equal(fcFloat.prevCycleSource, 'recorded');
-  assert.equal(fcFloat.prevUsedTokens, 700_000);
+  assert.equal(fcFloat.prevCycleSource, 'adjacent');
+  assert.equal(fcFloat.prevCycleStartMs, nowMs - WINDOW_7D_MS);
+  assert.equal(fcFloat.prevCycleEndMs, nowMs);
+  assert.equal(fcFloat.prevUsedTokens, 300_000);
 
-  // 1c) Cold start without calibration: reconstructs from timeline anchored before the 4-day idle gap
-  const { quota: resCold } = buildQuotaForecasts({
-    quota: quotaWeekly,
-    merged: mergedWeekly,
-    calibration: {},
-    nowMs,
-  });
-  const fcCold = resCold.groups[0].windows[0].forecast;
-  assert.equal(fcCold.prevCycleSource, 'timeline');
-  assert.equal(fcCold.prevUsedTokens, 700_000);
-
-  // Scenario 2: Cold-start 5h window with overnight sleep (>= 5h) and 2h break before currCycle
+  // Scenario 2: 5h window sums rolling prior 5h [curr5hStart - 5h, curr5hStart]
   const curr5hStart = nowMs - 1 * 3600_000;
   const curr5hEnd = curr5hStart + WINDOW_5H_MS;
-  const prev5hStart = curr5hStart - 7 * 3600_000; // 7h before curr5hStart => ended 2h before curr5hStart
   const merged5h = {
     bySlot: {
-      // Yesterday's cycle before sleep
-      [slotOf(prev5hStart - 12 * 3600_000)]: { claude_gpt: { totalTokens: 999_000, nonCacheTokens: 90_000, generations: 9 } },
-      // Actual previous 5h cycle: [prev5hStart, prev5hStart + 5h], active at start and +3h
-      [slotOf(prev5hStart)]: { claude_gpt: { totalTokens: 80_000, nonCacheTokens: 8_000, generations: 2 } },
-      [slotOf(prev5hStart + 3 * 3600_000)]: { claude_gpt: { totalTokens: 50_000, nonCacheTokens: 5_000, generations: 1 } },
-      // Current 5h cycle
+      [slotOf(curr5hStart - 7 * 3600_000)]: { claude_gpt: { totalTokens: 80_000, nonCacheTokens: 8_000, generations: 2 } },
+      [slotOf(curr5hStart - 4 * 3600_000)]: { claude_gpt: { totalTokens: 50_000, nonCacheTokens: 5_000, generations: 1 } },
       [slotOf(curr5hStart)]: { claude_gpt: { totalTokens: 40_000, nonCacheTokens: 4_000, generations: 1 } },
     },
     legacyByDate: {},
@@ -1467,54 +1432,11 @@ test('buildQuotaForecasts resolves actual previous cycle across idle gaps via re
     calibration: {},
     nowMs,
   });
-  const fc5hGap = res5h.groups[0].windows[0].forecast;
-  assert.equal(fc5hGap.prevCycleSource, 'timeline');
-  assert.equal(fc5hGap.prevCycleStartMs, prev5hStart);
-  assert.equal(fc5hGap.prevCycleEndMs, prev5hStart + WINDOW_5H_MS);
-  assert.equal(fc5hGap.prevUsedTokens, 130_000);
-
-  // Scenario 3: Stale recorded cycle (2+ cycles old with intermediate usage) falls back to timeline reconstruction
-  const staleStart = nowMs - 20 * 86400_000;
-  const staleEnd = staleStart + WINDOW_7D_MS; // 13d ago
-  const { quota: resStale } = buildQuotaForecasts({
-    quota: quotaWeekly,
-    merged: mergedWeekly,
-    calibration: {
-      'acc-gap:gemini:weekly': {
-        cycles: [{ startMs: staleStart, endMs: staleEnd }],
-      },
-    },
-    nowMs,
-  });
-  const fcStale = resStale.groups[0].windows[0].forecast;
-  assert.equal(fcStale.prevCycleSource, 'timeline');
-  assert.equal(fcStale.prevUsedTokens, 700_000);
-
-  // Scenario 4: Early/non-regular reset truncates the interrupted tracked cycle at currCycleStart
-  const interruptedStart = nowMs - 4 * 86400_000;
-  const interruptedOriginalEnd = interruptedStart + WINDOW_7D_MS; // originally now + 3d, cut short at now - 1d
-  const { quota: resEarly, calibrationUpdates: updEarly } = buildQuotaForecasts({
-    quota: quotaWeekly,
-    merged: {
-      bySlot: {
-        [slotOf(nowMs - 3 * 86400_000)]: { gemini: { totalTokens: 250_000, nonCacheTokens: 25_000, generations: 2 } },
-        [slotOf(nowMs - 6 * 3600_000)]: { gemini: { totalTokens: 120_000, nonCacheTokens: 12_000, generations: 2 } },
-      },
-      legacyByDate: {},
-    },
-    calibration: {
-      'acc-gap:gemini:weekly': {
-        cycles: [{ startMs: interruptedStart, endMs: interruptedOriginalEnd }],
-      },
-    },
-    nowMs,
-  });
-  const fcEarly = resEarly.groups[0].windows[0].forecast;
-  assert.equal(fcEarly.prevCycleSource, 'recorded');
-  assert.equal(fcEarly.prevCycleStartMs, interruptedStart);
-  assert.equal(fcEarly.prevCycleEndMs, currCycleStart);
-  assert.equal(fcEarly.prevUsedTokens, 250_000);
-  assert.equal(updEarly['acc-gap:gemini:weekly'].cycles[0].endMs, currCycleStart);
+  const fc5h = res5h.groups[0].windows[0].forecast;
+  assert.equal(fc5h.prevCycleSource, 'adjacent');
+  assert.equal(fc5h.prevCycleStartMs, curr5hStart - WINDOW_5H_MS);
+  assert.equal(fc5h.prevCycleEndMs, curr5hStart);
+  assert.equal(fc5h.prevUsedTokens, 50_000);
 });
 
 test('1-minute timeline precision, interrupted pre-cycle recovery, idle drift detection, windowMinutes, and cross-device cycle sync', async () => {
@@ -1579,10 +1501,11 @@ test('1-minute timeline precision, interrupted pre-cycle recovery, idle drift de
   });
   const fcMin = resMin.groups[0].windows[0].forecast;
   assert.equal(fcMin.currUsedTokens, 60_000);
-  assert.equal(fcMin.prevCycleSource, 'timeline');
-  assert.equal(fcMin.prevCycleStartMs, tPrevStart);
-  assert.equal(fcMin.prevCycleEndMs, tPrevStart + WINDOW_5H_MS);
-  assert.equal(fcMin.prevUsedTokens, 150_000);
+  assert.equal(fcMin.prevCycleSource, 'adjacent');
+  assert.equal(fcMin.prevCycleStartMs, currStart - WINDOW_5H_MS);
+  assert.equal(fcMin.prevCycleEndMs, currStart);
+  // tPrevStart (05:10) is before currStart - 5h (05:25), so only tPrevMid (08:00) is inside rolling prior 5h
+  assert.equal(fcMin.prevUsedTokens, 70_000);
 
   // 2) Interrupted cycle immediately before currStart is recovered instead of skipped:
   // Morning [01:00, 06:00], afternoon activity at 07:30, then early reset at 10:25 => prevCycle = [07:30, 10:25]
@@ -1621,8 +1544,8 @@ test('1-minute timeline precision, interrupted pre-cycle recovery, idle drift de
     nowMs,
   });
   const fcInt = resInt.groups[0].windows[0].forecast;
-  assert.equal(fcInt.prevCycleSource, 'timeline');
-  assert.equal(fcInt.prevCycleStartMs, tAfternoon);
+  assert.equal(fcInt.prevCycleSource, 'adjacent');
+  assert.equal(fcInt.prevCycleStartMs, currStart - WINDOW_5H_MS);
   assert.equal(fcInt.prevCycleEndMs, currStart);
   assert.equal(fcInt.prevUsedTokens, 110_000);
 
@@ -1793,9 +1716,9 @@ test('1-minute timeline precision, interrupted pre-cycle recovery, idle drift de
     });
     const dashB = await svcB.getDashboard({ forceSync: true, forceQuota: true });
     const fcB = dashB.quota.groups[0].windows[0].forecast;
-    assert.equal(fcB.prevCycleSource, 'recorded');
-    assert.ok(Math.abs(fcB.prevCycleStartMs - prevStart) <= 1000);
-    assert.ok(Math.abs(fcB.prevCycleEndMs - prevEnd) <= 1000);
+    assert.equal(fcB.prevCycleSource, 'adjacent');
+    assert.ok(Math.abs(fcB.prevCycleStartMs - (nextEnd - 2 * WINDOW_7D_MS)) <= 1000);
+    assert.ok(Math.abs(fcB.prevCycleEndMs - (nextEnd - WINDOW_7D_MS)) <= 1000);
   } finally {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
