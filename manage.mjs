@@ -179,12 +179,48 @@ function shouldCopyPath(srcPath) {
   return true;
 }
 
+function syncDirectoryTree(srcDir, dstDir) {
+  fs.mkdirSync(dstDir, { recursive: true });
+  const srcEntries = fs.readdirSync(srcDir, { withFileTypes: true }).filter((entry) => shouldCopyPath(entry.name));
+  const srcNames = new Set(srcEntries.map((entry) => entry.name));
+
+  let dstEntries = [];
+  try {
+    dstEntries = fs.readdirSync(dstDir, { withFileTypes: true });
+  } catch {
+    dstEntries = [];
+  }
+  for (const dstEntry of dstEntries) {
+    if (!srcNames.has(dstEntry.name)) {
+      try {
+        fs.rmSync(path.join(dstDir, dstEntry.name), { recursive: true, force: true });
+      } catch {
+        // Ignore locked entries when updating an active sidecar directory.
+      }
+    }
+  }
+
+  for (const entry of srcEntries) {
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      syncDirectoryTree(srcPath, dstPath);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, dstPath);
+    }
+  }
+}
+
 export function copyRuntimeTree(srcRoot, dstRoot) {
   fs.mkdirSync(dstRoot, { recursive: true });
   for (const obsoleteName of OBSOLETE_RUNTIME_ITEMS) {
     const obsolete = path.join(dstRoot, obsoleteName);
     if (fs.existsSync(obsolete)) {
-      fs.rmSync(obsolete, { recursive: true, force: true });
+      try {
+        fs.rmSync(obsolete, { recursive: true, force: true });
+      } catch {
+        // Ignore locked obsolete entries.
+      }
     }
   }
 
@@ -194,8 +230,7 @@ export function copyRuntimeTree(srcRoot, dstRoot) {
     if (!fs.existsSync(src)) continue;
     const stat = fs.statSync(src);
     if (stat.isDirectory()) {
-      fs.rmSync(dst, { recursive: true, force: true });
-      fs.cpSync(src, dst, { recursive: true, filter: shouldCopyPath });
+      syncDirectoryTree(src, dst);
     } else {
       fs.copyFileSync(src, dst);
     }
@@ -376,7 +411,7 @@ export function buildStatus(paths) {
 
   return {
     plugin: PLUGIN_ID,
-    version: pluginMeta.version || '1.9.0',
+    version: pluginMeta.version || '1.9.1',
     installed,
     enabled,
     pluginDir,
@@ -436,9 +471,13 @@ function removeDirBestEffort(targetDir) {
 
 function spawnNodeScript(nodeExe, scriptPath, args, env) {
   const isCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(nodeExe);
+  const childEnv = { ...env };
+  if (/antigravity(\.exe)?$/i.test(path.basename(nodeExe))) {
+    childEnv.ELECTRON_RUN_AS_NODE = '1';
+  }
   const res = spawnSync(nodeExe, [scriptPath, ...args], {
     stdio: 'inherit',
-    env,
+    env: childEnv,
     shell: isCmd,
   });
   return typeof res.status === 'number' ? res.status : 1;

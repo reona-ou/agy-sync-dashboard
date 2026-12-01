@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { main as manageMain } from '../manage.mjs';
+import { copyRuntimeTree, main as manageMain } from '../manage.mjs';
 
 function runManage(...argv) {
   let stdoutText = '';
@@ -136,6 +136,31 @@ test('manage.mjs supports trilingual ja install and reports Node runtime status'
     const badRes = runManage('--home', home, 'unknown-cmd');
     assert.equal(badRes.rc, 2);
     assert.ok(badRes.stderr.includes('Unknown command'));
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('copyRuntimeTree updates active directories in-place and prunes stale files', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-copy-tree-'));
+  try {
+    const src = path.join(tmp, 'src');
+    const dst = path.join(tmp, 'dst');
+    await fs.mkdir(path.join(src, 'sidecars', 'dashboard'), { recursive: true });
+    await fs.writeFile(path.join(src, 'plugin.json'), '{"version":"1.9.1"}\n', 'utf8');
+    await fs.writeFile(path.join(src, 'sidecars', 'dashboard', 'main.mjs'), '// new\n', 'utf8');
+
+    await fs.mkdir(path.join(dst, 'sidecars', 'dashboard'), { recursive: true });
+    await fs.writeFile(path.join(dst, 'sidecars', 'dashboard', 'main.mjs'), '// old\n', 'utf8');
+    await fs.writeFile(path.join(dst, 'sidecars', 'dashboard', 'stale.mjs'), '// stale\n', 'utf8');
+
+    const beforeStat = await fs.stat(path.join(dst, 'sidecars'));
+    copyRuntimeTree(src, dst);
+    const afterStat = await fs.stat(path.join(dst, 'sidecars'));
+
+    assert.equal(beforeStat.ino, afterStat.ino);
+    assert.equal(await fs.readFile(path.join(dst, 'sidecars', 'dashboard', 'main.mjs'), 'utf8'), '// new\n');
+    await assert.rejects(fs.access(path.join(dst, 'sidecars', 'dashboard', 'stale.mjs')));
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
