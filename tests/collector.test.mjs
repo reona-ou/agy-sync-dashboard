@@ -158,8 +158,9 @@ test('LocalUsageCollector scans SQLite DBs and deduplicates shared responseId ac
     const summariesDb = path.join(tmpRoot, 'conversation_summaries.db');
     await fs.mkdir(convDir, { recursive: true });
 
-    const ts1 = Date.now() - 120_000;
-    const ts2 = Date.now() - 60_000;
+    // Anchor inside a minute + 10s so ts1, ts1+1100, ts1+5000, and ts1+6100 stay in the same minute/day.
+    const ts1 = Math.floor((Date.now() - 120_000) / MINUTE_MS) * MINUTE_MS + 10_000;
+    const ts2 = ts1 + 60_000;
 
     const sumDb = new DatabaseSync(summariesDb);
     sumDb.exec(`
@@ -374,7 +375,9 @@ test('resolveModelMeta and LocalUsageCollector distinguish reasoning tiers (High
     const convDir = path.join(tmpRoot, 'conversations');
     const summariesDb = path.join(tmpRoot, 'conversation_summaries.db');
     await fs.mkdir(convDir, { recursive: true });
-    const ts = Date.now() - 30_000;
+    // Anchor inside a 15-minute slot + 60s so ts+1100 and ts+6100 stay in the same slot.
+    const slotMs = 15 * MINUTE_MS;
+    const ts = Math.floor((Date.now() - slotMs) / slotMs) * slotMs + 60_000;
 
     createConvDb(path.join(convDir, 'conv-tiers.db'), 'High vs XHigh', [
       {
