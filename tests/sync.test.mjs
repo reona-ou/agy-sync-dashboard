@@ -2007,6 +2007,51 @@ test('updater checks GitHub releases, safely extracts tar.gz, and updates instal
       const devCheck = await (await fetch(`${base}/api/update/check`)).json();
       assert.equal(devCheck.isDevRepo, true);
       assert.equal(devCheck.canSelfUpdate, false);
+
+      // Fallback: when GitHub API returns 403 rate limit, checkForUpdates falls back to web endpoints
+      const { checkForUpdates } = await import('../sidecars/dashboard/updater.mjs');
+      const fallbackCheck = await checkForUpdates({
+        currentVersion: '1.9.1',
+        fetchImpl: async (url) => {
+          const u = String(url);
+          if (u.includes('api.github.com')) {
+            return new Response(JSON.stringify({ message: 'API rate limit exceeded' }), { status: 403 });
+          }
+          if (u.endsWith('/releases/latest')) {
+            return new Response('', {
+              status: 302,
+              headers: { Location: 'https://github.com/reona-ou/agy-sync-dashboard/releases/tag/v1.9.2' },
+            });
+          }
+          if (u.includes('/releases/expanded_assets/v1.9.2')) {
+            return new Response(
+              '<a href="/reona-ou/agy-sync-dashboard/releases/download/v1.9.2/agy-sync-dashboard-vscode-1.9.2.vsix">vsix</a>',
+              { status: 200 }
+            );
+          }
+          if (u.endsWith('/releases.atom')) {
+            return new Response(
+              `<?xml version="1.0" encoding="UTF-8"?><feed><entry><link rel="alternate" href="https://github.com/reona-ou/agy-sync-dashboard/releases/tag/v1.9.2"/><title>v1.9.2</title><updated>2026-12-02T06:23:28Z</updated><content type="html">&lt;p&gt;Exclude historical data&lt;/p&gt;</content></entry></feed>`,
+              { status: 200 }
+            );
+          }
+          return new Response('', { status: 404 });
+        },
+      });
+      assert.equal(fallbackCheck.ok, true);
+      assert.equal(fallbackCheck.latestVersion, '1.9.2');
+      assert.equal(fallbackCheck.hasUpdate, true);
+      assert.equal(fallbackCheck.publishedAt, '2026-12-02T06:23:28Z');
+      assert.equal(fallbackCheck.notes, 'Exclude historical data');
+      assert.equal(fallbackCheck.vsixAsset?.name, 'agy-sync-dashboard-vscode-1.9.2.vsix');
+      assert.equal(
+        fallbackCheck.vsixAsset?.url,
+        'https://github.com/reona-ou/agy-sync-dashboard/releases/download/v1.9.2/agy-sync-dashboard-vscode-1.9.2.vsix'
+      );
+      assert.equal(
+        fallbackCheck.tarballUrl,
+        'https://codeload.github.com/reona-ou/agy-sync-dashboard/tar.gz/refs/tags/v1.9.2'
+      );
     } finally {
       await new Promise((r) => server.close(r));
     }
