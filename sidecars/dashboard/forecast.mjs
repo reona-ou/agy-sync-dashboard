@@ -144,8 +144,8 @@ export function mergeCalibrationMaps(...maps) {
 }
 
 /**
- * Compute per-window token usage, remaining capacity estimates, and combined
- * (current cycle + rolling prior window) burn rate & runway forecasts.
+ * Compute per-window token usage, live remaining capacity estimates, and combined
+ * (current cycle + rolling prior window / calibrated history) burn rate & runway forecasts.
  */
 export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbes = null, nowMs = Date.now() }) {
   if (!quota || !Array.isArray(quota.groups) || !quota.groups.length) {
@@ -228,10 +228,12 @@ export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbe
 
       let estimatedCapacityTokens = null;
       let estimatedRemainingTokens = null;
+      let runwayRemainingTokens = null;
       let capacitySource = 'none';
 
       if (remFrac === 0) {
         estimatedRemainingTokens = 0;
+        runwayRemainingTokens = 0;
         if (currUsed.totalTokens > 0) {
           estimatedCapacityTokens = currUsed.totalTokens;
           nextCalEntry.capacityTokens = currUsed.totalTokens;
@@ -245,6 +247,7 @@ export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbe
         const rawCapacity = Math.round(currUsed.totalTokens / usedFrac);
         estimatedCapacityTokens = rawCapacity;
         estimatedRemainingTokens = Math.round(rawCapacity * remFrac);
+        runwayRemainingTokens = estimatedRemainingTokens;
         capacitySource = usedFrac >= 0.03 ? 'live' : 'live-low-sample';
         if (usedFrac >= 0.02) {
           nextCalEntry.capacityTokens = rawCapacity;
@@ -252,10 +255,11 @@ export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbe
           calDirty = true;
         }
       } else if (calEntry?.capacityTokens > 0) {
+        // Historical calibration informs runway estimation only, never estimatedRemainingTokens.
         estimatedCapacityTokens = Number(calEntry.capacityTokens);
         if (remFrac !== null) {
           const baseRem = Math.round(estimatedCapacityTokens * remFrac);
-          estimatedRemainingTokens =
+          runwayRemainingTokens =
             remFrac === 1 ? Math.max(0, baseRem - currUsed.totalTokens) : baseRem;
         }
         capacitySource = 'calibrated';
@@ -292,8 +296,8 @@ export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbe
         estimatedRunwayMs = 0;
         willLastUntilReset = false;
         status = 'depleted';
-      } else if (estimatedRemainingTokens !== null && burnRatePerHour > 0) {
-        estimatedRunwayMs = Math.round((estimatedRemainingTokens / burnRatePerHour) * 3600_000);
+      } else if (runwayRemainingTokens !== null && burnRatePerHour > 0) {
+        estimatedRunwayMs = Math.round((runwayRemainingTokens / burnRatePerHour) * 3600_000);
         willLastUntilReset = timeLeftMs !== null ? estimatedRunwayMs >= timeLeftMs : null;
         status = willLastUntilReset === false ? 'at-risk' : 'ok';
       }

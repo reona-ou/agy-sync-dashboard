@@ -594,7 +594,10 @@ test('buildQuotaForecasts computes current/previous cycle tokens, remaining esti
       byDate: {},
       byModel: {},
       bySlot: {
-        [prev5hSlot]: { gemini: { totalTokens: 100_000, nonCacheTokens: 10_000, generations: 2 } },
+        [prev5hSlot]: {
+          gemini: { totalTokens: 100_000, nonCacheTokens: 10_000, generations: 2 },
+          claude_gpt: { totalTokens: 168_000, nonCacheTokens: 16_800, generations: 2 },
+        },
         [curr5hSlot]: { gemini: { totalTokens: 60_000, nonCacheTokens: 6_000, generations: 3 } },
       },
       recentConversations: [],
@@ -662,8 +665,15 @@ test('buildQuotaForecasts computes current/previous cycle tokens, remaining esti
   assert.equal(calibrationUpdates['acc-1:gemini:5h'].capacityTokens, 200_000);
 
   const fc7d = enriched.groups[1].windows[0].forecast;
-  assert.equal(fc7d.estimatedRemainingTokens, 500_000);
+  assert.equal(fc7d.estimatedRemainingTokens, null);
+  assert.equal(fc7d.estimatedCapacityTokens, 500_000);
   assert.equal(fc7d.capacitySource, 'calibrated');
+  // Runway still uses calibrated historical capacity + prior-window burn rate (168k / 168h = 1000 tok/h -> 500h)
+  assert.equal(fc7d.rateSource, 'prev');
+  assert.equal(fc7d.burnRatePerHour, 1000);
+  assert.equal(fc7d.estimatedRunwayMs, 500 * 3600_000);
+  assert.equal(fc7d.willLastUntilReset, true);
+  assert.equal(fc7d.status, 'ok');
 });
 
 test('sessionContext tracks active conversation via live trajectories, hook updates, and manual selection', async () => {
