@@ -6,6 +6,7 @@ import zlib from 'node:zlib';
 
 export const GITHUB_REPO = 'reona-ou/agy-sync-dashboard';
 export const GITHUB_RELEASES_LATEST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+export const GITHUB_RELEASES_LATEST_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
 export const RUNTIME_ITEMS = ['plugin.json', 'hooks.json', 'package.json', 'assets', 'compat', 'hooks', 'sidecars'];
 
@@ -153,49 +154,209 @@ export function isDevRepository(pluginRoot) {
   return fs.existsSync(path.join(pluginRoot, '.git'));
 }
 
-export async function checkForUpdates({ currentVersion = '0.0.0', pluginRoot = '', fetchImpl = fetch } = {}) {
-  const res = await fetchImpl(GITHUB_RELEASES_LATEST_API, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'agy-sync-dashboard',
-    },
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) {
-    throw new Error(`GitHub API HTTP ${res.status}`);
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function extractTagFromReleaseUrl(rawUrl) {
+  const match = String(rawUrl || '').match(/\/releases\/tag\/([^/?#\s]+)/);
+  if (!match) return '';
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
   }
-  const data = await res.json();
-  const tagName = String(data?.tag_name || '').trim();
-  const latestVersion = tagName.replace(/^v/i, '');
+}
+
+function parseAtomReleaseEntry(atomXml, targetTag = '') {
+  const entries = String(atomXml || '').match(/<entry>[\s\S]*?<\/entry>/g) || [];
+  let chosen = null;
+  for (const entry of entries) {
+    const linkMatch = entry.match(/<link[^>]+href="([^"]+)"/);
+    const titleMatch = entry.match(/<title>([^<]+)<\/title>/);
+    const entryTag = extractTagFromReleaseUrl(linkMatch?.[1]) || String(titleMatch?.[1] || '').trim();
+    if (!targetTag || entryTag === targetTag) {
+      chosen = { entry, tagName: entryTag };
+      break;
+    }
+  }
+  if (!chosen) return null;
+  const updatedMatch = chosen.entry.match(/<updated>([^<]+)<\/updated>/);
+  const contentMatch = chosen.entry.match(/<content[^>]*>([\s\S]*?)<\/content>/);
+  const contentBody = String(contentMatch?.[1] || '').replace(/^<!\[CDATA\[([\s\S]*?)\]\]>$/, '$1');
+  const rawHtml = decodeHtmlEntities(contentBody);
+  const notes = decodeHtmlEntities(rawHtml.replace(/<[^>]+>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+  return {
+    tagName: chosen.tagName,
+    publishedAt: String(updatedMatch?.[1] || '').trim(),
+    notes,
+  };
+}
+
+async function fetchLatestReleaseViaWeb(fetchImpl) {
+  const headers = { 'User-Agent': 'agy-sync-dashboard' };
+  let tagName = '';
+  let atomInfo = null;
+
+  try {
+    const latestRes = await fetchImpl(GITHUB_RELEASES_LATEST_URL, {
+      redirect: 'manual',
+      headers,
+      signal: AbortSignal.timeout(10_000),
+    });
+    const loc = latestRes.headers?.get?.('location') || '';
+    tagName = extractTagFromReleaseUrl(loc) || extractTagFromReleaseUrl(latestRes.url);
+    if (!tagName && latestRes.ok) {
+      const html = await latestRes.text();
+      const repoEscaped = escapeRegExp(GITHUB_REPO);
+      const htmlMatch = html.match(new RegExp(`/${repoEscaped}/releases/tag/([^"'\\s?#<>]+)`));
+      if (htmlMatch) tagName = decodeURIComponent(htmlMatch[1]);
+    } else {
+      void latestRes.body?.cancel?.().catch?.(() => {});
+    }
+  } catch {
+    // Fall through to Atom feed
+  }
+
+  const atomPromise = fetchImpl(`${GITHUB_RELEASES_URL}.atom`, {
+    headers,
+    signal: AbortSignal.timeout(10_000),
+  })
+    .then(async (r) => (r.ok ? r.text() : ''))
+    .catch(() => '');
+
+  if (!tagName) {
+    const atomXml = await atomPromise;
+    atomInfo = parseAtomReleaseEntry(atomXml);
+    tagName = atomInfo?.tagName || '';
+  }
+
+  if (!tagName) {
+    throw new Error('Latest release tag missing');
+  }
+
+  const encodedTag = encodeURIComponent(tagName);
+  const [assetsHtml, atomXml] = await Promise.all([
+    fetchImpl(`${GITHUB_RELEASES_URL}/expanded_assets/${encodedTag}`, {
+      headers,
+      signal: AbortSignal.timeout(10_000),
+    })
+      .then(async (r) => (r.ok ? r.text() : ''))
+      .catch(() => ''),
+    atomInfo ? Promise.resolve('') : atomPromise,
+  ]);
+
+  if (!atomInfo && atomXml) {
+    atomInfo = parseAtomReleaseEntry(atomXml, tagName);
+  }
+
+  let vsixAsset = null;
+  if (assetsHtml) {
+    const repoEscaped = escapeRegExp(GITHUB_REPO);
+    const vsixMatch = assetsHtml.match(new RegExp(`/${repoEscaped}/releases/download/[^"'\\s<>]+\\.vsix`, 'i'));
+    if (vsixMatch) {
+      const url = `https://github.com${vsixMatch[0]}`;
+      const name = decodeURIComponent(vsixMatch[0].split('/').pop() || 'release.vsix');
+      vsixAsset = { name, url, size: 0 };
+    }
+  }
+
+  return {
+    tagName,
+    releaseUrl: `${GITHUB_RELEASES_URL}/tag/${encodedTag}`,
+    publishedAt: atomInfo?.publishedAt || '',
+    notes: atomInfo?.notes || '',
+    tarballUrl: `https://codeload.github.com/${GITHUB_REPO}/tar.gz/refs/tags/${encodedTag}`,
+    vsixAsset,
+  };
+}
+
+function buildCheckResult({ currentVersion, tagName, releaseUrl, publishedAt, notes, tarballUrl, vsixAsset, pluginRoot }) {
+  const latestVersion = String(tagName || '').trim().replace(/^v/i, '');
   if (!latestVersion) {
     throw new Error('Latest release tag missing');
   }
-  const assets = Array.isArray(data?.assets) ? data.assets : [];
-  const vsix = assets.find((a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.vsix')) || null;
   const isDevRepo = isDevRepository(pluginRoot);
-
   return {
     ok: true,
     currentVersion: String(currentVersion || '0.0.0'),
     latestVersion,
     tagName,
     hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
-    releaseUrl: String(data?.html_url || GITHUB_RELEASES_URL),
-    publishedAt: String(data?.published_at || ''),
-    notes: String(data?.body || '').trim(),
+    releaseUrl: String(releaseUrl || GITHUB_RELEASES_URL),
+    publishedAt: String(publishedAt || ''),
+    notes: String(notes || '').trim(),
     tarballUrl: String(
-      data?.tarball_url || `https://codeload.github.com/${GITHUB_REPO}/tar.gz/refs/tags/${encodeURIComponent(tagName)}`
+      tarballUrl || `https://codeload.github.com/${GITHUB_REPO}/tar.gz/refs/tags/${encodeURIComponent(tagName)}`
     ),
-    vsixAsset: vsix
-      ? {
-          name: vsix.name,
-          url: vsix.browser_download_url,
-          size: Number(vsix.size || 0),
-        }
-      : null,
+    vsixAsset: vsixAsset || null,
     isDevRepo,
     canSelfUpdate: !isDevRepo,
   };
+}
+
+export async function checkForUpdates({ currentVersion = '0.0.0', pluginRoot = '', fetchImpl = fetch } = {}) {
+  let apiStatus = null;
+  try {
+    const res = await fetchImpl(GITHUB_RELEASES_LATEST_API, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'agy-sync-dashboard',
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const tagName = String(data?.tag_name || '').trim();
+      const assets = Array.isArray(data?.assets) ? data.assets : [];
+      const vsix = assets.find((a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.vsix')) || null;
+      return buildCheckResult({
+        currentVersion,
+        tagName,
+        releaseUrl: data?.html_url,
+        publishedAt: data?.published_at,
+        notes: data?.body,
+        tarballUrl: data?.tarball_url,
+        vsixAsset: vsix
+          ? {
+              name: vsix.name,
+              url: vsix.browser_download_url,
+              size: Number(vsix.size || 0),
+            }
+          : null,
+        pluginRoot,
+      });
+    }
+    apiStatus = res.status;
+    if (res.status !== 403 && res.status !== 429 && res.status < 500) {
+      throw new Error(`GitHub API HTTP ${res.status}`);
+    }
+  } catch (err) {
+    if (apiStatus !== null && apiStatus !== 403 && apiStatus !== 429 && apiStatus < 500) {
+      throw err;
+    }
+  }
+
+  try {
+    const webData = await fetchLatestReleaseViaWeb(fetchImpl);
+    return buildCheckResult({ ...webData, currentVersion, pluginRoot });
+  } catch (webErr) {
+    if (apiStatus !== null) {
+      throw new Error(`GitHub API HTTP ${apiStatus}`);
+    }
+    throw webErr;
+  }
 }
 
 async function syncDirectoryTree(srcDir, dstDir) {
