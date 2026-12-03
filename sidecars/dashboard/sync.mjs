@@ -592,7 +592,94 @@ export class SyncManager {
       deviceId: h.deviceId,
       meta: h.meta,
       collector: h.collector,
+      snapshot: h.snapshot || null,
     }));
+  }
+
+  listRemoteMirrors(activeRemoteDeviceId = '') {
+    const out = [];
+    const seen = new Set();
+    for (const h of this.mirrorCollectors.values()) {
+      if (!h?.meta?.deviceId) continue;
+      seen.add(h.meta.deviceId);
+      out.push({
+        deviceId: h.meta.deviceId,
+        deviceName: h.meta.deviceName || h.meta.hostname || h.meta.deviceId,
+        hostname: h.meta.hostname || '',
+        platform: h.meta.platform || 'linux',
+        arch: h.meta.arch || '',
+        authority: h.meta.authority || '',
+        remoteName: h.meta.remoteName || '',
+        remoteHome: h.meta.remoteHome || '',
+        syncedAt: Number(h.meta.syncedAt || 0),
+        conversationCount: Number(h.snapshot?.local?.conversationCount || 0),
+        totalTokens: Number(h.snapshot?.local?.totals?.totalTokens || 0),
+        isActive: Boolean(activeRemoteDeviceId && h.meta.deviceId === activeRemoteDeviceId),
+      });
+    }
+    if (fs.existsSync(this.remoteMirrorsDir)) {
+      let entries = [];
+      try {
+        entries = fs.readdirSync(this.remoteMirrorsDir, { withFileTypes: true });
+      } catch {}
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const meta = readJsonSafe(path.join(this.remoteMirrorsDir, entry.name, 'meta.json'), null);
+        if (!meta?.deviceId || seen.has(meta.deviceId)) continue;
+        seen.add(meta.deviceId);
+        out.push({
+          deviceId: meta.deviceId,
+          deviceName: meta.deviceName || meta.hostname || meta.deviceId,
+          hostname: meta.hostname || '',
+          platform: meta.platform || 'linux',
+          arch: meta.arch || '',
+          authority: meta.authority || '',
+          remoteName: meta.remoteName || '',
+          remoteHome: meta.remoteHome || '',
+          syncedAt: Number(meta.syncedAt || 0),
+          conversationCount: 0,
+          totalTokens: 0,
+          isActive: Boolean(activeRemoteDeviceId && meta.deviceId === activeRemoteDeviceId),
+        });
+      }
+    }
+    return out.sort((a, b) => {
+      if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+      return b.syncedAt - a.syncedAt;
+    });
+  }
+
+  async updateRemoteMirrorDeviceName(deviceId, newDeviceName) {
+    const cleanId = String(deviceId || '').trim();
+    const cleanName = String(newDeviceName || '').trim();
+    if (!cleanId || !cleanName) return false;
+    const mirrorDir = path.join(this.remoteMirrorsDir, cleanId);
+    const metaPath = path.join(mirrorDir, 'meta.json');
+    const meta = readJsonSafe(metaPath, null);
+    if (meta && typeof meta === 'object') {
+      meta.deviceName = cleanName;
+      await fsp.writeFile(metaPath, JSON.stringify(meta, null, 2) + '\n', 'utf8').catch(() => {});
+    }
+    const holder = this.mirrorCollectors.get(cleanId);
+    if (holder?.meta) {
+      holder.meta = { ...holder.meta, deviceName: cleanName };
+    }
+    const devicesFile = path.join(this.dataDir, 'remote-devices.json');
+    const devMap = readJsonSafe(devicesFile, null);
+    if (devMap && typeof devMap === 'object') {
+      let changed = false;
+      for (const entry of Object.values(devMap)) {
+        if (entry && entry.deviceId === cleanId) {
+          entry.deviceName = cleanName;
+          entry.updatedAt = Date.now();
+          changed = true;
+        }
+      }
+      if (changed) {
+        await fsp.writeFile(devicesFile, JSON.stringify(devMap, null, 2) + '\n', 'utf8').catch(() => {});
+      }
+    }
+    return true;
   }
 
   async collectMirroredRemoteDevices(ownDeviceId = '') {
@@ -642,6 +729,7 @@ export class SyncManager {
           updatedAt: Math.max(Number(meta.syncedAt || 0), Number(localSnapshot.collectedAt || 0)),
           local: localSnapshot,
         };
+        holder.snapshot = snapshot;
         out.push({ meta, snapshot });
       } catch {
         // Ignore transiently incomplete mirror directory.

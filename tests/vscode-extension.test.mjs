@@ -228,6 +228,7 @@ test('remote-mirror incrementally mirrors Remote-SSH SQLite DBs via vscode.works
     extractHomeFromUriPath,
     parseHostInfoFromAuthority,
     parseSshConfigUser,
+    renameRemoteDevice,
     syncRemoteMirrorOnce,
   } = require('../vscode-extension/remote-mirror.cjs');
   const { createBackendClient } = require('../vscode-extension/backend-client.cjs');
@@ -416,6 +417,26 @@ test('remote-mirror incrementally mirrors Remote-SSH SQLite DBs via vscode.works
     const idleDash = await idleSvc.getDashboard();
     assert.equal(idleDash.sessionContext?.current?.conversationId, 'remote-conv-1');
     assert.equal(idleDash.sessionContext?.detectionSource, 'remote-mirror');
+    assert.equal(idleDash.activeRemoteDevice?.deviceId, 'gpu-workstation-f00ba7');
+    assert.equal(idleDash.activeRemoteDevice?.deviceName, 'GPU-Workstation');
+    assert.equal(idleDash.activeRemoteDevice?.remoteHome, '/home/user');
+    const idleSettings = await idleSvc.getSettings();
+    assert.equal(idleSettings.activeRemoteDevice?.deviceId, 'gpu-workstation-f00ba7');
+
+    // Renaming remote device updates mirror meta, remote device.json, and merged dashboard
+    const renamed = await renameRemoteDevice(fakeVscode, localDataDir, first.deviceId, 'GPU-Workstation-Renamed');
+    assert.equal(renamed, true);
+    const savedRemoteDev = JSON.parse(await fs.readFile(path.join(remoteDataRealDir, 'device.json'), 'utf8'));
+    assert.equal(savedRemoteDev.deviceName, 'GPU-Workstation-Renamed');
+    const updatedSet = await idleSvc.updateSettings({
+      remoteDeviceId: first.deviceId,
+      remoteDeviceName: 'GPU-Workstation-Renamed',
+    });
+    assert.equal(updatedSet.activeRemoteDevice?.deviceName, 'GPU-Workstation-Renamed');
+    assert.equal(
+      updatedSet.dashboard.merged.devices.find((d) => d.deviceId === first.deviceId)?.deviceName,
+      'GPU-Workstation-Renamed'
+    );
 
     // Mutate remote DB -> incremental sync detects change and updates totalTokens
     const rdb2 = new DatabaseSync(remoteDbFile);
