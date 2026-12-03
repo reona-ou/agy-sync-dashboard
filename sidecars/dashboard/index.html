@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Antigravity Sync Dashboard</title>
   <script src="preload.js"></script>
-  <link rel="stylesheet" href="theme.css?v=1.10.1">
-  <link rel="stylesheet" href="styles.css?v=1.10.1">
+  <link rel="stylesheet" href="theme.css?v=1.10.2">
+  <link rel="stylesheet" href="styles.css?v=1.10.2">
 </head>
 <body>
   <div class="shell">
@@ -61,10 +61,23 @@
             <h2 class="card-title" id="ui-settings-title">多设备同步配置</h2>
             <div class="card-head-tags">
               <span class="mono tag accent" id="settings-version" hidden>--</span>
+              <span class="mono tag accent" id="settings-remote-device-id" hidden>--</span>
               <span class="mono tag" id="settings-device-id">--</span>
             </div>
           </div>
           <form id="settings-form" class="form-stack">
+            <div id="section-remote-device" class="subcard" hidden>
+              <div class="subcard-head">
+                <span class="subcard-title" id="ui-remote-section-title">SSH 远程设备</span>
+                <span class="tag accent" id="remote-device-status">已连接</span>
+              </div>
+              <div class="field-hint" id="remote-device-meta"></div>
+              <label class="field">
+                <span class="field-label" id="ui-label-remotedevicename">远程设备显示名称</span>
+                <input class="input" id="input-remote-devicename" name="remoteDeviceName" type="text" maxlength="48" autocomplete="off">
+              </label>
+            </div>
+
             <div class="field">
               <span class="field-label" id="ui-label-syncmode">同步方式</span>
               <div class="mode-grid" id="sync-mode-group" role="radiogroup" aria-label="同步方式">
@@ -175,6 +188,6 @@
       </section>
     </main>
   </div>
-  <script src="app.js?v=1.10.1"></script>
+  <script src="app.js?v=1.10.2"></script>
 </body>
 </html>

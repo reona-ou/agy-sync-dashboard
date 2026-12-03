@@ -122,6 +122,11 @@
       prefsSectionTitle: '设备与偏好设置',
       labelSyncDir: '同步文件夹路径 (Syncthing / 网盘)',
       labelDeviceName: '本机显示名称',
+      remoteSectionTitle: 'SSH 远程设备',
+      remoteConnectedBadge: '已连接',
+      labelRemoteDeviceName: '远程设备显示名称',
+      settingsLocalTag: '本机',
+      settingsRemoteTag: '远程',
       labelInterval: '自动刷新周期 (秒)',
       labelLang: '界面语言',
       saveBtn: '保存并立即同步',
@@ -135,6 +140,9 @@
       diagSyncDir: '同步目录',
       diagRemoteDir: 'WebDAV 目录',
       diagSnapshot: '本机快照',
+      diagRemoteDevice: 'SSH 远程设备',
+      diagRemoteHome: '远程 Agent 目录',
+      diagRemoteSync: '远程最近镜像',
       diagLastSync: '最近同步',
       diagVersion: '当前版本',
       diagSyncError: '同步错误',
@@ -296,6 +304,11 @@
       prefsSectionTitle: 'Device & Preferences',
       labelSyncDir: 'Sync Folder Path (Syncthing / Cloud Drive)',
       labelDeviceName: 'This Device Display Name',
+      remoteSectionTitle: 'SSH Remote Device',
+      remoteConnectedBadge: 'Connected',
+      labelRemoteDeviceName: 'Remote Device Display Name',
+      settingsLocalTag: 'Local',
+      settingsRemoteTag: 'Remote',
       labelInterval: 'Refresh Interval (s)',
       labelLang: 'Language',
       saveBtn: 'Save & Sync Now',
@@ -309,6 +322,9 @@
       diagSyncDir: 'Sync folder',
       diagRemoteDir: 'WebDAV folder',
       diagSnapshot: 'Local snapshot',
+      diagRemoteDevice: 'SSH remote device',
+      diagRemoteHome: 'Remote agent path',
+      diagRemoteSync: 'Remote last mirror',
       diagLastSync: 'Last sync',
       diagVersion: 'Version',
       diagSyncError: 'Sync error',
@@ -470,6 +486,11 @@
       prefsSectionTitle: 'デバイスと環境設定',
       labelSyncDir: '同期フォルダパス (Syncthing / クラウド)',
       labelDeviceName: 'この端末の表示名',
+      remoteSectionTitle: 'SSH リモートデバイス',
+      remoteConnectedBadge: '接続済み',
+      labelRemoteDeviceName: 'リモートデバイスの表示名',
+      settingsLocalTag: 'ローカル',
+      settingsRemoteTag: 'リモート',
       labelInterval: '自動更新間隔 (秒)',
       labelLang: '表示言語',
       saveBtn: '保存して今すぐ同期',
@@ -483,6 +504,9 @@
       diagSyncDir: '同期フォルダ',
       diagRemoteDir: 'WebDAV フォルダ',
       diagSnapshot: 'ローカルスナップショット',
+      diagRemoteDevice: 'SSH リモートデバイス',
+      diagRemoteHome: 'リモート Agent パス',
+      diagRemoteSync: 'リモート最終ミラー',
       diagLastSync: '最終同期',
       diagVersion: 'バージョン',
       diagSyncError: '同期エラー',
@@ -858,6 +882,12 @@
     document.getElementById('btn-clear-davpass').textContent = dict.clearPassBtn;
     document.getElementById('ui-prefs-section-title').textContent = dict.prefsSectionTitle;
     document.getElementById('ui-label-devicename').textContent = dict.labelDeviceName;
+    const remTitleEl = document.getElementById('ui-remote-section-title');
+    if (remTitleEl) remTitleEl.textContent = dict.remoteSectionTitle;
+    const remStatusEl = document.getElementById('remote-device-status');
+    if (remStatusEl) remStatusEl.textContent = dict.remoteConnectedBadge;
+    const remNameLblEl = document.getElementById('ui-label-remotedevicename');
+    if (remNameLblEl) remNameLblEl.textContent = dict.labelRemoteDeviceName;
     document.getElementById('ui-label-interval').textContent = dict.labelInterval;
     document.getElementById('ui-label-lang').textContent = dict.labelLang;
     document.getElementById('btn-save-settings').textContent = dict.saveBtn;
@@ -1951,8 +1981,22 @@
   function renderSettings(data, forceReset) {
     const dict = t();
     const settings = data.settings || {};
+    const remoteDev = data.activeRemoteDevice || null;
 
-    document.getElementById('settings-device-id').textContent = data.device?.deviceId || '--';
+    const localDevIdEl = document.getElementById('settings-device-id');
+    const remoteDevIdEl = document.getElementById('settings-remote-device-id');
+    if (remoteDev?.deviceId) {
+      localDevIdEl.textContent = `${dict.settingsLocalTag}: ${data.device?.deviceId || '--'}`;
+      if (remoteDevIdEl) {
+        remoteDevIdEl.hidden = false;
+        remoteDevIdEl.textContent = `${dict.settingsRemoteTag}: ${remoteDev.deviceId}`;
+        remoteDevIdEl.title = `${remoteDev.deviceName} (${remoteDev.deviceId})`;
+      }
+    } else {
+      localDevIdEl.textContent = data.device?.deviceId || '--';
+      if (remoteDevIdEl) remoteDevIdEl.hidden = true;
+    }
+
     const verEl = document.getElementById('settings-version');
     if (verEl) {
       if (data.appVersion) {
@@ -1960,6 +2004,24 @@
         verEl.textContent = `v${data.appVersion}`;
       } else {
         verEl.hidden = true;
+      }
+    }
+
+    const remoteSection = document.getElementById('section-remote-device');
+    const remoteMetaEl = document.getElementById('remote-device-meta');
+    const remoteDevNameInput = document.getElementById('input-remote-devicename');
+    if (remoteSection) {
+      remoteSection.hidden = !remoteDev;
+      if (remoteDev && remoteMetaEl) {
+        const hostParts = [
+          remoteDev.deviceId,
+          remoteDev.platform ? `${remoteDev.platform}${remoteDev.arch ? `/${remoteDev.arch}` : ''}` : '',
+          remoteDev.remoteHome ? `${remoteDev.remoteHome}/.gemini/antigravity` : '',
+          remoteDev.conversationCount ? `${remoteDev.conversationCount} ${dict.convs}` : '',
+          remoteDev.totalTokens > 0 ? fmtTokens(remoteDev.totalTokens) : '',
+          remoteDev.syncedAt ? fmtRelative(remoteDev.syncedAt) : '',
+        ].filter(Boolean);
+        remoteMetaEl.textContent = hostParts.join(' · ');
       }
     }
 
@@ -2003,12 +2065,22 @@
       davUserInput.value = settings.webdav?.username || '';
       davPassInput.value = '';
       devNameInput.value = settings.deviceName || '';
+      if (remoteDevNameInput) remoteDevNameInput.value = remoteDev?.deviceName || '';
       intervalInput.value = String(Math.max(3, Math.round(Number(settings.syncIntervalMs || 30000) / 1000)));
       langSelect.value = settings.language || state.lang;
     }
 
     const diag = document.getElementById('settings-diag');
     diag.textContent = '';
+    if (remoteDev) {
+      diag.appendChild(el('div', { text: `${dict.diagRemoteDevice}: ${remoteDev.deviceName} (${remoteDev.deviceId})` }));
+      if (remoteDev.remoteHome) {
+        diag.appendChild(el('div', { text: `${dict.diagRemoteHome}: ${remoteDev.remoteHome}/.gemini/antigravity` }));
+      }
+      if (remoteDev.syncedAt) {
+        diag.appendChild(el('div', { text: `${dict.diagRemoteSync}: ${fmtRelative(remoteDev.syncedAt)}` }));
+      }
+    }
     if (data.syncStatus?.syncDir) {
       diag.appendChild(el('div', { text: `${dict.diagSyncDir}: ${data.syncStatus.syncDir}` }));
     }
@@ -2166,6 +2238,9 @@
 
   function readDraftSettingsPayload() {
     const passVal = document.getElementById('input-dav-pass').value;
+    const remoteDev = state.dashboard?.activeRemoteDevice;
+    const remoteNameInput = document.getElementById('input-remote-devicename');
+    const remoteDeviceName = remoteNameInput ? remoteNameInput.value.trim() : '';
     return {
       syncMode: state.selectedSyncMode,
       syncDir: document.getElementById('input-syncdir').value.trim(),
@@ -2177,6 +2252,9 @@
         ...(state.clearPassword && !passVal ? { clearPassword: true } : {}),
       },
       deviceName: document.getElementById('input-devicename').value.trim(),
+      ...(remoteDev?.deviceId && remoteDeviceName
+        ? { remoteDeviceId: remoteDev.deviceId, remoteDeviceName }
+        : {}),
       syncIntervalMs:
         Math.min(86400, Math.max(3, Math.round(Number(document.getElementById('input-interval').value) || 30))) * 1000,
       language: document.getElementById('input-lang').value,

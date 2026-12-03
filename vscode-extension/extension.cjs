@@ -528,20 +528,35 @@ async function activate(context) {
         }
 
         let apiBody = body;
-        if (
-          remoteMirror &&
-          (parsed.pathname === '/api/sync' ||
-            (parsed.pathname === '/api/dashboard' && parsed.searchParams.get('force') === '1'))
-        ) {
-          const timeoutMs = parsed.pathname === '/api/sync' ? 5000 : 2500;
-          const mirrorRes = await remoteMirror.syncNow({ timeoutMs }).catch(() => null);
-          if (parsed.pathname === '/api/sync' && mirrorRes?.deviceId) {
+        if (remoteMirror) {
+          if (
+            parsed.pathname === '/api/sync' ||
+            (parsed.pathname === '/api/dashboard' && parsed.searchParams.get('force') === '1')
+          ) {
+            const timeoutMs = parsed.pathname === '/api/sync' ? 5000 : 2500;
+            const mirrorRes = await remoteMirror.syncNow({ timeoutMs }).catch(() => null);
+            if (parsed.pathname === '/api/sync' && mirrorRes?.deviceId) {
+              try {
+                const parsedBody = body && body.trim() ? JSON.parse(body) : {};
+                apiBody = JSON.stringify({ ...parsedBody, activeRemoteDeviceId: mirrorRes.deviceId });
+              } catch {
+                apiBody = JSON.stringify({ activeRemoteDeviceId: mirrorRes.deviceId });
+              }
+            }
+          } else if (
+            (parsed.pathname === '/api/dashboard' || parsed.pathname === '/api/settings') &&
+            upperMethod === 'GET'
+          ) {
+            if (!remoteMirror.getLastResult()?.active) {
+              await remoteMirror.syncIfNeeded({ timeoutMs: 2500 }).catch(() => null);
+            }
+          } else if (parsed.pathname === '/api/settings' && upperMethod === 'POST') {
             try {
               const parsedBody = body && body.trim() ? JSON.parse(body) : {};
-              apiBody = JSON.stringify({ ...parsedBody, activeRemoteDeviceId: mirrorRes.deviceId });
-            } catch {
-              apiBody = JSON.stringify({ activeRemoteDeviceId: mirrorRes.deviceId });
-            }
+              if (parsedBody?.remoteDeviceId && typeof parsedBody?.remoteDeviceName === 'string' && parsedBody.remoteDeviceName.trim()) {
+                await remoteMirror.renameDevice(parsedBody.remoteDeviceId, parsedBody.remoteDeviceName.trim()).catch(() => {});
+              }
+            } catch {}
           }
         }
 
@@ -666,15 +681,12 @@ async function activate(context) {
 
   let remoteTimer = null;
   if (remoteMirror) {
-    const initialRemoteTimer = setTimeout(() => {
-      void remoteMirror
-        .syncNow({ timeoutMs: 8000 })
-        .then((r) => {
-          if (r?.changed) void refreshStatusBar(false);
-        })
-        .catch(() => {});
-    }, 400);
-    initialRemoteTimer.unref?.();
+    void remoteMirror
+      .syncNow({ timeoutMs: 8000 })
+      .then((r) => {
+        if (r?.changed) void refreshStatusBar(false);
+      })
+      .catch(() => {});
 
     remoteTimer = setInterval(() => {
       if (!vscode.window.state.focused) return;
@@ -689,7 +701,6 @@ async function activate(context) {
 
     context.subscriptions.push({
       dispose() {
-        clearTimeout(initialRemoteTimer);
         if (remoteTimer) clearInterval(remoteTimer);
       },
     });

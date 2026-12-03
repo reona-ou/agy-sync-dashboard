@@ -576,6 +576,73 @@ async function syncRemoteMirrorOnce(vscodeApi, localDataDir, options = {}) {
   };
 }
 
+async function renameRemoteDevice(vscodeApi, localDataDir, deviceId, newDeviceName, options = {}) {
+  const cleanId = String(deviceId || '').trim();
+  const cleanName = String(newDeviceName || '').trim();
+  if (!cleanId || !cleanName) return false;
+
+  const mirrorDir = path.join(localDataDir, 'remote-mirrors', cleanId);
+  const metaPath = path.join(mirrorDir, 'meta.json');
+  let meta = null;
+  try {
+    if (fs.existsSync(metaPath)) {
+      meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    }
+  } catch {
+    meta = null;
+  }
+
+  if (meta && typeof meta === 'object') {
+    meta.deviceName = cleanName;
+    await writeFileAtomic(metaPath, JSON.stringify(meta, null, 2) + '\n').catch(() => {});
+  }
+
+  const devicesFile = path.join(localDataDir, 'remote-devices.json');
+  try {
+    if (fs.existsSync(devicesFile)) {
+      const localMap = JSON.parse(fs.readFileSync(devicesFile, 'utf8')) || {};
+      let updated = false;
+      for (const entry of Object.values(localMap)) {
+        if (entry && entry.deviceId === cleanId) {
+          entry.deviceName = cleanName;
+          entry.updatedAt = Date.now();
+          updated = true;
+        }
+      }
+      if (updated) {
+        await writeFileAtomic(devicesFile, JSON.stringify(localMap, null, 2) + '\n');
+      }
+    }
+  } catch {}
+
+  const target = detectRemoteTarget(vscodeApi);
+  const authority = meta?.authority || target?.authority || '';
+  const remoteHome = meta?.remoteHome || '';
+  if (authority && remoteHome) {
+    const remoteDataDir = `${remoteHome}/.gemini/antigravity/sidecar_data/agy-sync-dashboard/dashboard/data`;
+    const devBuf = await readRemoteFile(vscodeApi, authority, `${remoteDataDir}/device.json`);
+    const remoteDev = readJsonBufferSafe(devBuf, null);
+    if (remoteDev && remoteDev.deviceId === cleanId) {
+      remoteDev.deviceName = cleanName;
+      await writeRemoteFile(vscodeApi, authority, `${remoteDataDir}/device.json`, JSON.stringify(remoteDev, null, 2) + '\n');
+    }
+    const cfgBuf = await readRemoteFile(vscodeApi, authority, `${remoteDataDir}/config.json`);
+    const remoteCfg = readJsonBufferSafe(cfgBuf, null);
+    if (remoteCfg && typeof remoteCfg === 'object') {
+      remoteCfg.deviceName = cleanName;
+      remoteCfg.updatedAt = Date.now();
+      await writeRemoteFile(vscodeApi, authority, `${remoteDataDir}/config.json`, JSON.stringify(remoteCfg, null, 2) + '\n');
+    }
+    const cacheKey = `${authority}|${remoteHome}`;
+    const cached = options.cachedIdentities?.get(cacheKey);
+    if (cached && cached.deviceId === cleanId) {
+      options.cachedIdentities.set(cacheKey, { ...cached, deviceName: cleanName });
+    }
+  }
+
+  return true;
+}
+
 function createRemoteMirrorManager({ vscode, localDataDir, onSynced }) {
   const cachedHomes = new Map();
   const cachedIdentities = new Map();
@@ -630,6 +697,8 @@ function createRemoteMirrorManager({ vscode, localDataDir, onSynced }) {
   return {
     syncNow: (opts = {}) => runSync({ ...opts, force: true }),
     syncIfNeeded: (opts = {}) => runSync({ ...opts, force: false }),
+    renameDevice: (deviceId, newDeviceName) =>
+      renameRemoteDevice(vscode, localDataDir, deviceId, newDeviceName, { cachedIdentities }),
     getLastResult: () => lastResult,
   };
 }
@@ -640,6 +709,7 @@ module.exports = {
   extractHomeFromUriPath,
   parseHostInfoFromAuthority,
   parseSshConfigUser,
+  renameRemoteDevice,
   resolveRemoteHome,
   resolveRemoteIdentity,
   syncRemoteMirrorOnce,
