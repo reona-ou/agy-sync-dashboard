@@ -172,7 +172,7 @@ node manage.mjs uninstall --purge-data
 3. **Does renaming my device create duplicate device entries?**  
    No. `deviceId` is persisted in `device.json`. Changing the display name updates the existing device record without creating a duplicate.
 4. **Why does the quota card say "Local Antigravity language server not detected" after connecting over Remote-SSH?**  
-   The conversation database and the `language_server` quota RPC only exist on the machine that runs the Antigravity client; a remote host has neither. The VS Code extension is declared as `ui` kind, so it keeps running on your local machine inside remote windows. If it was forced to the remote side, add `"remote.extensionKind": { "reona-ou.agy-sync-dashboard": "ui" }` to your user `settings.json` and reload the window. The native sidecar plugin must likewise be installed locally, not under the remote host's `~/.gemini/config/plugins`.
+   The conversation database and the `language_server` quota RPC only exist on the machine that runs the Antigravity client; a remote host has neither. The VS Code extension is declared as `ui` kind, so it keeps running on your local machine inside remote windows. If it was forced to the remote side, add `"remote.extensionKind": { "reona-ou.agy-sync-dashboard": "ui" }` to your user `settings.json` and reload the window. The native sidecar plugin must likewise be installed locally, not under the remote host's `~/.gemini/config/plugins`. Note: since Antigravity 2.37 the local API is served by `agy --hub` (no `language_server` process), so discovery now reads the port and CSRF token from `~/.gemini/antigravity/daemon/hub_*.json`.
 
 ---
 
