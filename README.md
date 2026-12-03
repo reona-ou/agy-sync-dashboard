@@ -112,6 +112,31 @@ node manage.mjs status
 
 ---
 
+## 远程工作站 / 无头设备采集（可选）
+
+在 Remote-SSH 窗口里工作时，Antigravity 的 agent 与对话数据库都运行在**远程主机**上，本机面板只能看到本机用量。在远程主机跑一次采集脚本，它就会作为一台普通设备并入多设备统计（今日 / 7d / 模型分布照常生效）：
+
+```bash
+# 在远程主机上执行（已克隆本仓库）
+./scripts/install-remote-collector.sh \
+  --device-name GPU-Workstation \
+  --webdav-url http://198.51.100.10/webdav \
+  --webdav-path /agy-sync-dashboard \
+  --webdav-user <username> \
+  --every 10
+```
+
+脚本会依次：探测可用的 Node（系统 node / `agy` 自带 / `~/.antigravity-server` 内置 node）→ 写入 `config.json` → 立即扫描并发布一次 → 按环境安装 **systemd user timer** 或 **crontab**。若远程访问不到 WebDAV，改用 `--sync-mode folder --sync-dir <挂载的共享目录>`；`--uninstall` 可移除定时任务。
+
+只想跑一次、不装定时任务：
+
+```bash
+node sidecars/dashboard/sync-cli.mjs --test   # 先验证通道
+node sidecars/dashboard/sync-cli.mjs          # 扫描并发布一次（默认读取已保存配置）
+```
+
+---
+
 ## 日常管理与测试命令
 
 ```bash
