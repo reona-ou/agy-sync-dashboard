@@ -13,7 +13,12 @@ import {
   mergeCalibrationMaps,
   normalizeStoredCycles,
 } from './forecast.mjs';
-import { WebDavSyncClient, normalizeWebDavConfig, redactWebDavConfig } from './webdav.mjs';
+import {
+  WebDavSyncClient,
+  computeSnapshotContentHash,
+  normalizeWebDavConfig,
+  redactWebDavConfig,
+} from './webdav.mjs';
 
 export const SNAPSHOT_SCHEMA_VERSION = 1;
 export const USAGE_PERIODS = ['5h', 'today', '7d', 'all'];
@@ -569,10 +574,85 @@ export class SyncManager {
     this.calibrationFile = path.join(this.dataDir, 'quota-calibration.json');
     this.webdavStateFile = path.join(this.dataDir, 'webdav-state.json');
     this.webdavCacheFile = path.join(this.dataDir, 'webdav-peers-cache.json');
+    this.remoteMirrorsDir = path.join(this.dataDir, 'remote-mirrors');
+    this.mirrorCollectors = new Map();
     this.minWebDavIntervalMs = Math.max(0, Number(options.minWebDavIntervalMs ?? DEFAULT_MIN_WEBDAV_INTERVAL_MS));
     this.lastMerged = null;
     this.lastSyncAt = 0;
     this.lastSyncStatus = { ok: false, mode: 'local-only', error: null, conflictFiles: [] };
+  }
+
+  getMirrorCollector(deviceId) {
+    if (!deviceId) return null;
+    return this.mirrorCollectors.get(deviceId)?.collector || null;
+  }
+
+  listMirrorInfos() {
+    return Array.from(this.mirrorCollectors.values()).map((h) => ({
+      deviceId: h.deviceId,
+      meta: h.meta,
+      collector: h.collector,
+    }));
+  }
+
+  async collectMirroredRemoteDevices(ownDeviceId = '') {
+    if (!fs.existsSync(this.remoteMirrorsDir)) {
+      this.mirrorCollectors.clear();
+      return [];
+    }
+
+    const entries = await fsp.readdir(this.remoteMirrorsDir, { withFileTypes: true }).catch(() => []);
+    const activeIds = new Set();
+    const out = [];
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const mirrorDir = path.join(this.remoteMirrorsDir, entry.name);
+      const meta = readJsonSafe(path.join(mirrorDir, 'meta.json'), null);
+      if (!meta || typeof meta.deviceId !== 'string' || !meta.deviceId) continue;
+      if (ownDeviceId && meta.deviceId === ownDeviceId) continue;
+
+      const convDir = path.join(mirrorDir, 'conversations');
+      const summariesDb = path.join(mirrorDir, 'conversation_summaries.db');
+      activeIds.add(meta.deviceId);
+
+      let holder = this.mirrorCollectors.get(meta.deviceId);
+      if (!holder || holder.conversationsDir !== convDir) {
+        holder = {
+          deviceId: meta.deviceId,
+          conversationsDir: convDir,
+          summariesDb,
+          collector: new LocalUsageCollector({ conversationsDir: convDir, summariesDb }),
+          meta,
+        };
+        this.mirrorCollectors.set(meta.deviceId, holder);
+      } else {
+        holder.meta = meta;
+      }
+
+      try {
+        const localSnapshot = await holder.collector.collect();
+        const snapshot = {
+          schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+          deviceId: meta.deviceId,
+          deviceName: meta.deviceName || meta.hostname || meta.deviceId,
+          hostname: meta.hostname || '',
+          platform: meta.platform || 'linux',
+          arch: meta.arch || '',
+          updatedAt: Math.max(Number(meta.syncedAt || 0), Number(localSnapshot.collectedAt || 0)),
+          local: localSnapshot,
+        };
+        out.push({ meta, snapshot });
+      } catch {
+        // Ignore transiently incomplete mirror directory.
+      }
+    }
+
+    for (const id of this.mirrorCollectors.keys()) {
+      if (!activeIds.has(id)) this.mirrorCollectors.delete(id);
+    }
+
+    return out;
   }
 
   getWebDavTargetKey(webdavCfg) {
@@ -591,6 +671,7 @@ export class SyncManager {
         cooldownUntil: 0,
         consecutiveRateLimits: 0,
         lastError: '',
+        mirrorUploads: {},
       };
     }
     return {
@@ -601,6 +682,7 @@ export class SyncManager {
       cooldownUntil: Number(raw.cooldownUntil || 0),
       consecutiveRateLimits: Number(raw.consecutiveRateLimits || 0),
       lastError: typeof raw.lastError === 'string' ? raw.lastError : '',
+      mirrorUploads: raw.mirrorUploads && typeof raw.mirrorUploads === 'object' ? raw.mirrorUploads : {},
     };
   }
 
@@ -927,6 +1009,8 @@ export class SyncManager {
     let remoteSnapshotUrl = null;
     let folderOk = false;
     let webdavOk = false;
+    const folderPeersById = new Map();
+    const webdavPeersById = new Map();
 
     const addPeer = (peer) => {
       if (!peer?.deviceId) return;
@@ -936,12 +1020,27 @@ export class SyncManager {
       }
     };
 
+    const mirrors = await this.collectMirroredRemoteDevices(mySnapshot.deviceId);
+
     if (useFolder) {
       try {
         snapshotPath = await this.writeDeviceSnapshot(syncDir, mySnapshot);
         const res = await this.readAllPeerSnapshots(syncDir);
-        res.peerSnapshots.forEach(addPeer);
+        res.peerSnapshots.forEach((p) => {
+          folderPeersById.set(p.deviceId, p);
+          addPeer(p);
+        });
         conflictFiles.push(...res.conflictFiles);
+        for (const m of mirrors) {
+          const existingFolder = folderPeersById.get(m.snapshot.deviceId);
+          const sameContent =
+            existingFolder &&
+            computeSnapshotContentHash(existingFolder) === computeSnapshotContentHash(m.snapshot);
+          const newer = !existingFolder || Number(m.snapshot.updatedAt || 0) >= Number(existingFolder.updatedAt || 0);
+          if (newer && (!sameContent || Number(m.snapshot.updatedAt || 0) - Number(existingFolder?.updatedAt || 0) >= 60_000)) {
+            await this.writeDeviceSnapshot(syncDir, m.snapshot).catch(() => {});
+          }
+        }
         folderOk = true;
       } catch (err) {
         errors.push(`Folder: ${err?.message || String(err)}`);
@@ -976,8 +1075,34 @@ export class SyncManager {
           });
           remoteSnapshotUrl = typeof uploadRes === 'string' ? uploadRes : uploadRes?.url || null;
           const res = await this.webdavClient.fetchPeerSnapshots(config.webdav, mySnapshot.deviceId);
-          res.peerSnapshots.forEach(addPeer);
+          res.peerSnapshots.forEach((p) => {
+            webdavPeersById.set(p.deviceId, p);
+            addPeer(p);
+          });
           conflictFiles.push(...res.conflictFiles);
+
+          const nextMirrorUploads = { ...(davState.mirrorUploads || {}) };
+          for (const m of mirrors) {
+            const devId = m.snapshot.deviceId;
+            const existingDav = webdavPeersById.get(devId);
+            const isFresher = !existingDav || Number(m.snapshot.updatedAt || 0) >= Number(existingDav.updatedAt || 0);
+            if (!isFresher) continue;
+            const prevUp = nextMirrorUploads[devId] || {};
+            const mUploadRes = await this.webdavClient
+              .uploadSnapshot(config.webdav, m.snapshot, {
+                lastUploadHash: prevUp.lastUploadHash || '',
+                lastUploadAt: Number(prevUp.lastUploadAt || 0),
+                forceUpload: false,
+              })
+              .catch(() => null);
+            if (mUploadRes) {
+              nextMirrorUploads[devId] = {
+                lastUploadAt: !mUploadRes.skipped ? Date.now() : Number(prevUp.lastUploadAt || 0),
+                lastUploadHash: mUploadRes.hash || prevUp.lastUploadHash || '',
+              };
+            }
+          }
+
           webdavOk = true;
 
           await this.writeWebDavPeerCache(targetKey, res.peerSnapshots, res.conflictFiles);
@@ -989,6 +1114,7 @@ export class SyncManager {
             cooldownUntil: 0,
             consecutiveRateLimits: 0,
             lastError: '',
+            mirrorUploads: nextMirrorUploads,
           });
         } catch (err) {
           const cached = this.readWebDavPeerCache(targetKey);
@@ -1020,6 +1146,10 @@ export class SyncManager {
           }
         }
       }
+    }
+
+    for (const m of mirrors) {
+      addPeer(m.snapshot);
     }
 
     // Replace/inject current device using authoritative in-memory snapshot.

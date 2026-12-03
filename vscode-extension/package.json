@@ -114,6 +114,16 @@
           "type": "string",
           "default": "",
           "description": "Optional path to a Node.js >= 22.5 (or agy-node) executable used if the IDE extension host lacks node:sqlite."
+        },
+        "agySyncDashboard.remoteMirror.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically mirror and sync Antigravity conversation usage from the active Remote-SSH / remote host."
+        },
+        "agySyncDashboard.remoteHome": {
+          "type": "string",
+          "default": "",
+          "description": "Optional remote user home path (e.g. /home/alice) when automatic detection in Remote-SSH cannot infer it from the workspace URI."
         }
       }
     }

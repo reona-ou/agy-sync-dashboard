@@ -79,7 +79,7 @@ async function main() {
   server.listen(0, '127.0.0.1', () => {
     const addr = server.address();
     const port = addr && typeof addr === 'object' ? addr.port : 0;
-    process.stdout.write(JSON.stringify({ port, token: controlToken }) + '\n');
+    process.stdout.write(JSON.stringify({ port, token: controlToken, pluginDataDir: paths.pluginDataDir }) + '\n');
   });
 }
 
