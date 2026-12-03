@@ -11,6 +11,43 @@ const { createBackendClient } = require('./backend-client.cjs');
 const DASHBOARD_VIEW_ID = 'agySyncDashboard.sidebarView';
 const DASHBOARD_CONTAINER_ID = 'agy-sync-dashboard';
 
+const REMOTE_HOST_TEXT = {
+  zh: {
+    message:
+      'AGY Sync Dashboard 正在远程扩展宿主中运行，无法读取本机 Antigravity 数据库与配额服务。请在本地安装该扩展，并将 remote.extensionKind 设为 ui 后重载窗口。',
+    action: '打开设置',
+  },
+  ja: {
+    message:
+      'AGY Sync Dashboard はリモート拡張ホストで実行中のため、ローカルの Antigravity データベースとクォータサービスを読み取れません。拡張機能をローカルにインストールし、remote.extensionKind を ui に設定してからウィンドウを再読み込みしてください。',
+    action: '設定を開く',
+  },
+  en: {
+    message:
+      'AGY Sync Dashboard is running in the remote extension host, so the local Antigravity database and quota service are unreachable. Install the extension locally, set remote.extensionKind to ui, then reload the window.',
+    action: 'Open Settings',
+  },
+};
+
+function remoteHostText(language) {
+  const lang = String(language || '').toLowerCase();
+  if (lang.startsWith('zh')) return REMOTE_HOST_TEXT.zh;
+  if (lang.startsWith('ja')) return REMOTE_HOST_TEXT.ja;
+  return REMOTE_HOST_TEXT.en;
+}
+
+/**
+ * True only when this extension instance is the remote (workspace) half of a
+ * Remote-SSH / WSL / dev-container window. `vscode.env.remoteName` alone is also
+ * set for UI-kind extensions, so `env.extensionKind` is the deciding signal.
+ */
+function isRemoteWorkspaceHost(env = {}) {
+  const remoteName = String(env?.remoteName || '').trim();
+  if (!remoteName) return false;
+  const kind = env?.extensionKind;
+  return kind === 2 || kind === 'workspace' || kind === 'Workspace';
+}
+
 function fmtTokens(n) {
   const val = Number(n || 0);
   if (val >= 1e9) return `${(val / 1e9).toFixed(2)}B`;
@@ -61,6 +98,11 @@ function shortQuotaCode(grp) {
   if (grp?.family === 'claude_gpt') return 'C';
   if (grp?.family === 'argon') return 'A';
   return String(grp?.title || '?').trim().charAt(0).toUpperCase() || '?';
+}
+
+function escapeHtml(value) {
+  const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => map[ch]);
 }
 
 function buildVscodeThemeCss() {
@@ -284,13 +326,25 @@ async function downloadAndInstallVsix(vsixAsset, latestVersion) {
 async function activate(context) {
   const cfg = vscode.workspace.getConfiguration('agySyncDashboard');
   const nodePath = cfg.get('nodePath', '');
+  const remoteHost = isRemoteWorkspaceHost(vscode.env);
+  const remoteNotice = remoteHostText(vscode.env.language);
+
+  if (remoteHost) {
+    void vscode.window.showWarningMessage(remoteNotice.message, remoteNotice.action).then((choice) => {
+      if (choice === remoteNotice.action) {
+        void vscode.commands.executeCommand('workbench.action.openSettings', 'remote.extensionKind');
+      }
+    });
+  }
 
   let backend = null;
   let backendError = null;
-  try {
-    backend = await createBackendClient(context.extensionPath, { nodePath });
-  } catch (err) {
-    backendError = err;
+  if (!remoteHost) {
+    try {
+      backend = await createBackendClient(context.extensionPath, { nodePath });
+    } catch (err) {
+      backendError = err;
+    }
   }
 
   const webviews = new Set();
@@ -313,10 +367,15 @@ async function activate(context) {
       ],
     };
 
+    if (remoteHost) {
+      webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);padding:16px;color:var(--vscode-foreground);"><h3>AGY Sync Dashboard</h3><p>${escapeHtml(remoteNotice.message)}</p></body></html>`;
+      return;
+    }
+
     if (!backend) {
-      webview.html = `<!DOCTYPE html><html><body style="font-family:sans-serif;padding:16px;"><h3>AGY Sync Dashboard</h3><p>${
-        String(backendError?.message || 'Backend initialization failed').replace(/[<>&]/g, '')
-      }</p></body></html>`;
+      webview.html = `<!DOCTYPE html><html><body style="font-family:sans-serif;padding:16px;"><h3>AGY Sync Dashboard</h3><p>${escapeHtml(
+        backendError?.message || 'Backend initialization failed'
+      )}</p></body></html>`;
       return;
     }
 
@@ -504,6 +563,13 @@ async function activate(context) {
       statusBarItem.hide();
       return;
     }
+    if (remoteHost) {
+      statusBarItem.text = '$(remote) AGY remote';
+      statusBarItem.tooltip = remoteNotice.message;
+      statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+      statusBarItem.show();
+      return;
+    }
     if (!backend) {
       statusBarItem.text = '$(warning) AGY offline';
       statusBarItem.tooltip = backendError?.message || 'Backend unavailable';
@@ -661,4 +727,6 @@ module.exports = {
   activate,
   deactivate,
   formatStatusBarCapsule,
+  isRemoteWorkspaceHost,
+  remoteHostText,
 };

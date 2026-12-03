@@ -2,11 +2,10 @@
   "name": "agy-sync-dashboard",
   "displayName": "AGY Sync Dashboard",
   "description": "Multi-device Antigravity token usage dashboard, live quota forecast, session context monitor, and status bar capsule.",
-  "version": "1.9.3",
+  "version": "1.9.4",
   "publisher": "reona-ou",
   "extensionKind": [
-    "ui",
-    "workspace"
+    "ui"
   ],
   "license": "MIT",
   "repository": {

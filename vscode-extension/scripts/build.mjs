@@ -23,6 +23,7 @@ async function copyRecursive(src, dst) {
     const entries = await fsp.readdir(src, { withFileTypes: true });
     for (const entry of entries) {
       if (entry.name === '__pycache__' || entry.name === '.DS_Store' || entry.name === 'Thumbs.db') continue;
+      if (entry.name.includes('.sync-conflict')) continue;
       await copyRecursive(path.join(src, entry.name), path.join(dst, entry.name));
     }
   } else {
@@ -326,6 +327,7 @@ async function collectFiles(dir, prefix, out) {
     if (entry.name === 'dist' || entry.name === 'scripts' || entry.name === 'node_modules' || entry.name === '.git') {
       continue;
     }
+    if (entry.name.includes('.sync-conflict')) continue;
     const full = path.join(dir, entry.name);
     const rel = `${prefix}/${entry.name}`;
     if (entry.isDirectory()) {

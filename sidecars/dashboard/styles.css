@@ -2072,6 +2072,16 @@ select.input.filter-select {
   line-height: 1.5;
 }
 
+.quota-reason {
+  margin: 6px 2px 0;
+  color: var(--agy-muted);
+  font-family: var(--agy-font-mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  opacity: 0.8;
+  overflow-wrap: anywhere;
+}
+
 @keyframes agy-pulse {
   0%,
   100% {
