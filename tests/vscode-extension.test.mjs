@@ -221,3 +221,222 @@ test('vscode-extension buildVsix packages a valid VSIX archive with runtime and 
   assert.ok(latin.includes('extension/runtime/sidecars/dashboard/main.mjs'));
   assert.ok(latin.includes('extension/assets/icon.png'));
 });
+
+test('remote-mirror incrementally mirrors Remote-SSH SQLite DBs via vscode.workspace.fs and updates backend sessionContext', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const {
+    extractHomeFromUriPath,
+    parseHostInfoFromAuthority,
+    parseSshConfigUser,
+    syncRemoteMirrorOnce,
+  } = require('../vscode-extension/remote-mirror.cjs');
+  const { createBackendClient } = require('../vscode-extension/backend-client.cjs');
+
+  assert.deepEqual(parseHostInfoFromAuthority('ssh-remote+GPUWorkstation-wang'), {
+    kind: 'ssh-remote',
+    user: '',
+    hostAlias: 'GPUWorkstation-wang',
+  });
+  assert.deepEqual(parseHostInfoFromAuthority('ssh-remote+wang@10.35.200.34'), {
+    kind: 'ssh-remote',
+    user: 'wang',
+    hostAlias: '10.35.200.34',
+  });
+  const hexJson = Buffer.from(JSON.stringify({ hostName: 'gpu-box', user: 'alice' }), 'utf8').toString('hex');
+  assert.deepEqual(parseHostInfoFromAuthority(`ssh-remote+${hexJson}`), {
+    kind: 'ssh-remote',
+    user: 'alice',
+    hostAlias: 'gpu-box',
+  });
+  assert.equal(
+    parseSshConfigUser('GPUWorkstation-wang', 'Host GPUWorkstation-wang\n  HostName 10.35.200.34\n  User wang\n'),
+    'wang'
+  );
+  assert.equal(extractHomeFromUriPath('/home/wang/prompt_eval_kit'), '/home/wang');
+  assert.equal(extractHomeFromUriPath('/Users/reona/dev/app'), '/Users/reona');
+
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-remote-mirror-'));
+  const remoteDiskRoot = path.join(tmpRoot, 'remote-fs');
+  const localDataDir = path.join(tmpRoot, 'local-data');
+  const remoteHome = '/home/wang';
+  const remoteConvRealDir = path.join(remoteDiskRoot, 'home', 'wang', '.gemini', 'antigravity', 'conversations');
+  const remoteDataRealDir = path.join(
+    remoteDiskRoot,
+    'home',
+    'wang',
+    '.gemini',
+    'antigravity',
+    'sidecar_data',
+    'agy-sync-dashboard',
+    'dashboard',
+    'data'
+  );
+  await fs.mkdir(remoteConvRealDir, { recursive: true });
+  await fs.mkdir(remoteDataRealDir, { recursive: true });
+
+  await fs.writeFile(
+    path.join(remoteDataRealDir, 'device.json'),
+    JSON.stringify({
+      deviceId: 'gpuworkstation-wang-f00ba7',
+      deviceName: 'GPUWorkstation-wang',
+      hostname: 'GPUWorkstation-wang',
+      platform: 'linux',
+      arch: 'x64',
+    }),
+    'utf8'
+  );
+
+  // Build real SQLite conversation DB on the mocked remote host
+  const encVar = (n) => {
+    let v = BigInt(n);
+    const out = [];
+    while (v >= 0x80n) {
+      out.push(Number((v & 0x7fn) | 0x80n));
+      v >>= 7n;
+    }
+    out.push(Number(v));
+    return Buffer.from(out);
+  };
+  const fVar = (f, val) => Buffer.concat([encVar((f << 3) | 0), encVar(val)]);
+  const fBytes = (f, buf) => Buffer.concat([encVar((f << 3) | 2), encVar(buf.length), buf]);
+  const makeBlob = (inTok, outTok, crTok, respId) => {
+    const usage = Buffer.concat([fVar(2, inTok), fVar(3, outTok), fVar(5, crTok), fBytes(11, Buffer.from(respId))]);
+    const ctxWin = Buffer.concat([fVar(1, inTok + crTok + outTok), fVar(4, 512000)]);
+    const chatStart = fBytes(10, ctxWin);
+    const g1 = Buffer.concat([fBytes(4, usage), fBytes(9, chatStart), fBytes(19, Buffer.from('gemini-4-hydrogen'))]);
+    return fBytes(1, g1);
+  };
+
+  const remoteDbFile = path.join(remoteConvRealDir, 'remote-conv-1.db');
+  const rdb = new DatabaseSync(remoteDbFile);
+  rdb.exec('PRAGMA journal_mode = WAL; CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);');
+  rdb.prepare('INSERT INTO gen_metadata (idx, data) VALUES (0, ?)').run(makeBlob(400, 100, 1500, 'r-1'));
+  rdb.close();
+
+  const mapRemoteToDisk = (uri) => path.join(remoteDiskRoot, ...String(uri.path || '/').split('/').filter(Boolean));
+  const fakeVscode = {
+    env: { remoteName: 'ssh-remote', extensionKind: 1 },
+    Uri: {
+      from({ scheme, authority, path: p }) {
+        return { scheme, authority, path: p };
+      },
+    },
+    workspace: {
+      workspaceFolders: [{ uri: { scheme: 'vscode-remote', authority: 'ssh-remote+GPUWorkstation-wang', path: '/home/wang/prompt_eval_kit' } }],
+      fs: {
+        async stat(uri) {
+          const st = await fs.stat(mapRemoteToDisk(uri));
+          return { type: st.isDirectory() ? 2 : 1, mtime: Math.floor(st.mtimeMs), size: st.size };
+        },
+        async readDirectory(uri) {
+          const entries = await fs.readdir(mapRemoteToDisk(uri), { withFileTypes: true });
+          return entries.map((e) => [e.name, e.isDirectory() ? 2 : 1]);
+        },
+        async readFile(uri) {
+          return fs.readFile(mapRemoteToDisk(uri));
+        },
+        async createDirectory(uri) {
+          await fs.mkdir(mapRemoteToDisk(uri), { recursive: true });
+        },
+        async writeFile(uri, buf) {
+          await fs.writeFile(mapRemoteToDisk(uri), buf);
+        },
+      },
+    },
+  };
+
+  const prevDataDir = process.env.AG_SYNC_DATA_DIR;
+  process.env.AG_SYNC_DATA_DIR = localDataDir;
+  let client;
+  try {
+    const first = await syncRemoteMirrorOnce(fakeVscode, localDataDir);
+    assert.equal(first.active, true);
+    assert.equal(first.deviceId, 'gpuworkstation-wang-f00ba7');
+    assert.equal(first.remoteHome, remoteHome);
+    assert.equal(first.changed, true);
+    assert.equal(first.changedCount, 1);
+
+    // Second run with unchanged remote files must not re-download
+    const second = await syncRemoteMirrorOnce(fakeVscode, localDataDir);
+    assert.equal(second.active, true);
+    assert.equal(second.changed, false);
+    assert.equal(second.changedCount, 0);
+
+    // Connect backend and notify remote mirror
+    client = await createBackendClient(path.resolve('vscode-extension'));
+    const notifyRes = await client.handleApi(
+      '/api/remote-mirror/notify',
+      'POST',
+      JSON.stringify({ deviceId: first.deviceId, changed: true })
+    );
+    assert.equal(notifyRes.status, 200);
+
+    const dashRes = await client.handleApi('/api/dashboard', 'GET', '');
+    assert.equal(dashRes.status, 200);
+    const dash = JSON.parse(dashRes.bodyText);
+    assert.equal(dash.merged.deviceCount, 2);
+    assert.equal(dash.merged.totals.totalTokens, 2000);
+    const remDev = dash.merged.devices.find((d) => d.deviceId === 'gpuworkstation-wang-f00ba7');
+    assert.ok(remDev);
+    assert.equal(remDev.deviceName, 'GPUWorkstation-wang');
+    assert.ok(
+      dash.sessionContext?.activeConversations?.some((c) => c.conversationId === 'remote-conv-1') ||
+        dash.sessionContext?.conversations?.some((c) => c.conversationId === 'remote-conv-1')
+    );
+
+    // When local host has only older idle trajectories, active SSH remote mirror becomes current
+    const { createDashboardService } = await import('../sidecars/dashboard/main.mjs');
+    const idleSvc = await createDashboardService({
+      paths: {
+        pluginDataDir: localDataDir,
+        pluginConfig: path.join(tmpRoot, 'cfg.json'),
+        conversationsDir: path.join(tmpRoot, 'empty-local-convs'),
+        summariesDb: path.join(tmpRoot, 'empty-s.db'),
+      },
+      quotaClient: {
+        async fetch() {
+          return { connected: false, groups: [], fetchedAt: Date.now() };
+        },
+        async fetchTrajectories() {
+          return {
+            trajectories: [
+              {
+                conversationId: 'old-local-conv',
+                title: 'Old Local Task',
+                isRunning: false,
+                lastModifiedMs: Date.now() - 4 * 3600_000,
+                lastUserViewMs: Date.now() - 4 * 3600_000,
+              },
+            ],
+          };
+        },
+      },
+    });
+    await idleSvc.notifyRemoteMirror({ deviceId: first.deviceId, changed: true });
+    const idleDash = await idleSvc.getDashboard();
+    assert.equal(idleDash.sessionContext?.current?.conversationId, 'remote-conv-1');
+    assert.equal(idleDash.sessionContext?.detectionSource, 'remote-mirror');
+
+    // Mutate remote DB -> incremental sync detects change and updates totalTokens
+    const rdb2 = new DatabaseSync(remoteDbFile);
+    rdb2.prepare('INSERT INTO gen_metadata (idx, data) VALUES (1, ?)').run(makeBlob(200, 50, 750, 'r-2'));
+    rdb2.close();
+
+    const third = await syncRemoteMirrorOnce(fakeVscode, localDataDir);
+    assert.equal(third.changed, true);
+    assert.equal(third.changedCount, 1);
+
+    await client.handleApi(
+      '/api/remote-mirror/notify',
+      'POST',
+      JSON.stringify({ deviceId: third.deviceId, changed: true })
+    );
+    const dash2 = JSON.parse((await client.handleApi('/api/dashboard', 'GET', '')).bodyText);
+    assert.equal(dash2.merged.totals.totalTokens, 3000);
+  } finally {
+    if (client) await client.dispose();
+    if (prevDataDir === undefined) delete process.env.AG_SYNC_DATA_DIR;
+    else process.env.AG_SYNC_DATA_DIR = prevDataDir;
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});

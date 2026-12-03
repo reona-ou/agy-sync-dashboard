@@ -215,9 +215,19 @@ export async function createDashboardService(options = {}) {
   let calibration = readJsonSafe(calibrationFile, {});
   if (!calibration || typeof calibration !== 'object') calibration = {};
   let lastHookSession = readJsonSafe(activeSessionFile, null);
+  let activeRemoteDeviceId = '';
+  let activeRemoteUpdatedAt = 0;
   const idleProbes = new Map();
   const runningOrderMap = new Map();
   let runningOrderSeq = 0;
+
+  function recordActiveRemoteDevice(deviceId) {
+    if (!deviceId || typeof deviceId !== 'string') return;
+    const trimmed = deviceId.trim();
+    if (!trimmed) return;
+    activeRemoteDeviceId = trimmed;
+    activeRemoteUpdatedAt = Date.now();
+  }
 
   function recordActiveSession(meta) {
     if (!meta?.conversationId) return;
@@ -291,6 +301,22 @@ export async function createDashboardService(options = {}) {
         : [];
     const localMap = new Map(localList.map((c) => [c.conversationId, c]));
 
+    const mirrorInfos = typeof syncManager?.listMirrorInfos === 'function' ? syncManager.listMirrorInfos() : [];
+    const nowMs = Date.now();
+    const activeMirror =
+      (activeRemoteDeviceId &&
+        nowMs - activeRemoteUpdatedAt < 10 * 60_000 &&
+        mirrorInfos.find((m) => m.deviceId === activeRemoteDeviceId)) ||
+      mirrorInfos
+        .filter((m) => nowMs - Number(m.meta?.syncedAt || 0) < 120_000)
+        .sort((a, b) => Number(b.meta?.syncedAt || 0) - Number(a.meta?.syncedAt || 0))[0] ||
+      null;
+    const remoteList =
+      activeMirror && typeof activeMirror.collector?.listConversationContexts === 'function'
+        ? activeMirror.collector.listConversationContexts(includeList ? 15 : 1)
+        : [];
+    const remoteTop = remoteList[0] || null;
+
     let trajectories = [];
     if (typeof quotaClient?.fetchTrajectories === 'function') {
       try {
@@ -354,7 +380,12 @@ export async function createDashboardService(options = {}) {
       });
 
       const topTraj = sortedTrajs[0] || null;
-      if (topTraj) {
+      const topTrajMs = topTraj ? Math.max(topTraj.lastUserViewMs || 0, topTraj.lastModifiedMs || 0) : 0;
+      const remoteTopMs = Number(remoteTop?.lastModifiedMs || 0);
+      if (remoteTop && remoteTopMs > topTrajMs) {
+        activeConvId = remoteTop.conversationId;
+        detectionSource = 'remote-mirror';
+      } else if (topTraj) {
         activeConvId = topTraj.conversationId;
         detectionSource = topTraj.lastUserViewMs > 0 ? 'live-view' : 'live-recent';
       } else if (hookSession?.conversationId) {
@@ -378,6 +409,17 @@ export async function createDashboardService(options = {}) {
       let localEntry = typeof collector?.getConversationContext === 'function'
         ? await collector.getConversationContext(convId)
         : localMap.get(convId) || null;
+      if (!localEntry) {
+        for (const m of mirrorInfos) {
+          if (typeof m.collector?.getConversationContext === 'function') {
+            const hit = await m.collector.getConversationContext(convId);
+            if (hit) {
+              localEntry = hit;
+              break;
+            }
+          }
+        }
+      }
       const traj = trajMap.get(convId) || null;
       let ctx = localEntry?.contextInfo || null;
 
@@ -450,6 +492,9 @@ export async function createDashboardService(options = {}) {
     };
     if (isManual) pushActiveId(activeConvId);
     for (const tr of runningTrajs) pushActiveId(tr.conversationId);
+    if (!isManual && runningTrajs.length > 0 && remoteTop && nowMs - Number(remoteTop.lastModifiedMs || 0) < 90_000) {
+      pushActiveId(remoteTop.conversationId);
+    }
     if (!activeConvIds.length && activeConvId) pushActiveId(activeConvId);
 
     const activeConversations = (await Promise.all(activeConvIds.map((id) => resolveDetail(id)))).filter(Boolean);
@@ -508,6 +553,25 @@ export async function createDashboardService(options = {}) {
         usageRatio: maxContextTokens > 0 ? usedTokens / maxContextTokens : 0,
         isRunning: false,
         lastModifiedMs: Number(loc.lastModifiedMs || 0),
+        lastUserViewMs: 0,
+      });
+    }
+    for (const rem of remoteList) {
+      if (seenIds.has(rem.conversationId)) continue;
+      seenIds.add(rem.conversationId);
+      const ctx = rem.contextInfo;
+      const maxContextTokens = Number(ctx?.maxContextTokens || 0);
+      const usedTokens = Number(ctx?.usedTokens || 0);
+      mergedEntries.push({
+        conversationId: rem.conversationId,
+        title: rem.title || rem.conversationId.slice(0, 8),
+        modelId: ctx?.modelId || '',
+        displayName: ctx?.displayName || '',
+        usedTokens,
+        maxContextTokens,
+        usageRatio: maxContextTokens > 0 ? usedTokens / maxContextTokens : 0,
+        isRunning: false,
+        lastModifiedMs: Number(rem.lastModifiedMs || 0),
         lastUserViewMs: 0,
       });
     }
@@ -698,6 +762,20 @@ export async function createDashboardService(options = {}) {
     return { ...res, mode: 'sidecar' };
   }
 
+  async function notifyRemoteMirror(payload = {}) {
+    if (payload?.deviceId) {
+      recordActiveRemoteDevice(payload.deviceId);
+    }
+    if (payload?.changed || payload?.forceSync || !syncManager.lastMerged) {
+      await runSync({ forceWebDav: Boolean(payload?.forceWebDav) });
+    }
+    return {
+      ok: true,
+      revision,
+      activeRemoteDeviceId,
+    };
+  }
+
   return {
     paths,
     syncManager,
@@ -705,6 +783,8 @@ export async function createDashboardService(options = {}) {
     runSync,
     observeQuota,
     recordActiveSession,
+    recordActiveRemoteDevice,
+    notifyRemoteMirror,
     getDashboard,
     getSessionContext,
     getVersion,
@@ -796,8 +876,17 @@ export function createStandaloneHttpServer(service, options = {}) {
         if (parsed?.conversationId) {
           service.recordActiveSession?.(parsed);
         }
+        if (parsed?.activeRemoteDeviceId) {
+          service.recordActiveRemoteDevice?.(parsed.activeRemoteDeviceId);
+        }
         const convId = parsed?.convId || url.searchParams.get('convId') || 'auto';
         sendJson(200, await service.getDashboard({ forceSync: true, forceQuota: true, forceWebDav: true, convId }));
+        return;
+      }
+
+      if (url.pathname === '/api/remote-mirror/notify' && req.method === 'POST') {
+        const parsed = await readJsonBody(req).catch(() => ({}));
+        sendJson(200, await service.notifyRemoteMirror(parsed));
         return;
       }
 

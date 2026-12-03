@@ -2088,3 +2088,110 @@ test('updater checks GitHub releases, safely extracts tar.gz, and updates instal
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('SyncManager collects mirrored SSH remote devices, publishes them to syncDir/WebDAV, and merges totals', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-mirror-sync-'));
+  try {
+    const dataDir = path.join(tmpRoot, 'data');
+    const syncDir = path.join(tmpRoot, 'sync');
+    const mirrorId = 'gpuworkstation-wang-a1b2c3';
+    const mirrorDir = path.join(dataDir, 'remote-mirrors', mirrorId);
+    const mirrorConvDir = path.join(mirrorDir, 'conversations');
+    await fs.mkdir(mirrorConvDir, { recursive: true });
+
+    // Minimal protobuf blob for gen_metadata: g1={modelId(19)="gemini-4-hydrogen", usage(4)={in(2)=300, out(3)=100, cr(5)=600, respId(11)="r-mir-1"}}
+    const encVar = (n) => {
+      let v = BigInt(n);
+      const out = [];
+      while (v >= 0x80n) {
+        out.push(Number((v & 0x7fn) | 0x80n));
+        v >>= 7n;
+      }
+      out.push(Number(v));
+      return Buffer.from(out);
+    };
+    const fVar = (f, val) => Buffer.concat([encVar((f << 3) | 0), encVar(val)]);
+    const fBytes = (f, buf) => Buffer.concat([encVar((f << 3) | 2), encVar(buf.length), buf]);
+    const usageBuf = Buffer.concat([
+      fVar(2, 300),
+      fVar(3, 100),
+      fVar(5, 600),
+      fBytes(11, Buffer.from('r-mir-1', 'utf8')),
+    ]);
+    const g1Buf = Buffer.concat([fBytes(4, usageBuf), fBytes(19, Buffer.from('gemini-4-hydrogen', 'utf8'))]);
+    const topBuf = fBytes(1, g1Buf);
+
+    const dbPath = path.join(mirrorConvDir, 'conv-remote-1.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);');
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (0, ?)').run(topBuf);
+    db.close();
+
+    const now = Date.now();
+    await fs.writeFile(
+      path.join(mirrorDir, 'meta.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        deviceId: mirrorId,
+        deviceName: 'GPUWorkstation-wang',
+        hostname: 'GPUWorkstation-wang',
+        platform: 'linux',
+        syncedAt: now,
+      }),
+      'utf8'
+    );
+
+    const fakeLocalCollector = {
+      async collect() {
+        return {
+          collectedAt: now,
+          conversationCount: 0,
+          totals: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thinkingTokens: 0, totalTokens: 0, generations: 0, cacheHitRate: 0 },
+          latestGeneration: null,
+          byDate: {},
+          byModel: {},
+          recentConversations: [],
+        };
+      },
+    };
+
+    const uploaded = [];
+    const fakeWebDav = {
+      async uploadSnapshot(_cfg, snap) {
+        uploaded.push(snap.deviceId);
+        return { url: `http://dav/devices/${snap.deviceId}.json`, hash: `h-${snap.deviceId}-${snap.local.totals.totalTokens}`, skipped: false };
+      },
+      async fetchPeerSnapshots() {
+        return { peerSnapshots: [], conflictFiles: [] };
+      },
+    };
+
+    const manager = new SyncManager({
+      paths: { pluginDataDir: dataDir, conversationsDir: path.join(tmpRoot, 'local-convs'), summariesDb: path.join(tmpRoot, 'local-s.db') },
+      collector: fakeLocalCollector,
+      webdavClient: fakeWebDav,
+      dataDir,
+    });
+
+    await manager.updateSettings({
+      syncMode: 'both',
+      syncDir,
+      webdav: { url: 'http://dav.local/webdav', remotePath: '/agy', username: 'u', password: 'p' },
+    });
+
+    assert.equal(manager.lastMerged.merged.deviceCount, 2);
+    assert.equal(manager.lastMerged.merged.totals.totalTokens, 1000);
+    const remDev = manager.lastMerged.merged.devices.find((d) => d.deviceId === mirrorId);
+    assert.ok(remDev);
+    assert.equal(remDev.deviceName, 'GPUWorkstation-wang');
+    assert.equal(remDev.totals.totalTokens, 1000);
+
+    // Verify mirrored remote snapshot was also published to syncDir and WebDAV
+    const folderSnap = JSON.parse(await fs.readFile(path.join(syncDir, 'devices', `${mirrorId}.json`), 'utf8'));
+    assert.equal(folderSnap.local.totals.totalTokens, 1000);
+    assert.ok(uploaded.includes(mirrorId));
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});

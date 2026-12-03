@@ -147,12 +147,17 @@ find_node() {
     fi
   done
   # Node bundled with the Antigravity / VS Code remote server
-  local bundled
-  bundled="$(find "$HOME/.antigravity-server/bin" "$HOME/.vscode-server/bin" -maxdepth 2 -name node -type f 2>/dev/null | head -n 1 || true)"
-  if [[ -n "$bundled" ]] && node_ok "$bundled"; then
-    printf '%s' "$bundled"
-    return 0
-  fi
+  local server_root bundled
+  for server_root in "$HOME/.antigravity-server" "$HOME/.vscode-server"; do
+    [[ -d "$server_root" ]] || continue
+    while IFS= read -r bundled; do
+      [[ -n "$bundled" && -x "$bundled" ]] || continue
+      if node_ok "$bundled"; then
+        printf '%s' "$bundled"
+        return 0
+      fi
+    done < <(find "$server_root" -maxdepth 5 -name node -type f 2>/dev/null || true)
+  done
   return 1
 }
 
@@ -232,7 +237,9 @@ EOF
 }
 
 install_cron() {
-  local line="*/${EVERY_MINUTES} * * * * AG_SYNC_DATA_DIR='${DATA_DIR}' '$NODE_BIN' '$SCRIPT' >> \$HOME/.agy-sync-collector.log 2>&1 # agy-sync-collector"
+  local env_prefix=""
+  [[ -n "$DATA_DIR" ]] && env_prefix="AG_SYNC_DATA_DIR='${DATA_DIR}' "
+  local line="*/${EVERY_MINUTES} * * * * ${env_prefix}'$NODE_BIN' '$SCRIPT' >> \$HOME/.agy-sync-collector.log 2>&1 # agy-sync-collector"
   local current
   current="$(crontab -l 2>/dev/null | grep -v 'agy-sync-collector' || true)"
   { [[ -n "$current" ]] && printf '%s\n' "$current"; printf '%s\n' "$line"; } | crontab -

@@ -219,8 +219,14 @@ async function createInProcessClient(runtimeRoot) {
         return jsonRes(200, await service.getDashboard({ forceSync: force, forceQuota: quotaRefresh, convId }));
       }
       if (pathname === '/api/sync' && upperMethod === 'POST') {
+        if (bodyObj?.activeRemoteDeviceId) {
+          service.recordActiveRemoteDevice?.(bodyObj.activeRemoteDeviceId);
+        }
         const convId = bodyObj?.convId || parsedUrl.searchParams.get('convId') || 'auto';
         return jsonRes(200, await service.getDashboard({ forceSync: true, forceQuota: true, forceWebDav: true, convId }));
+      }
+      if (pathname === '/api/remote-mirror/notify' && upperMethod === 'POST') {
+        return jsonRes(200, await service.notifyRemoteMirror(bodyObj));
       }
       if (pathname === '/api/settings' && upperMethod === 'GET') {
         return jsonRes(200, await service.getSettings());
@@ -246,6 +252,7 @@ async function createInProcessClient(runtimeRoot) {
   return {
     mode: 'in-process',
     runtimeRoot,
+    pluginDataDir: paths.pluginDataDir,
     handleApi,
     async dispose() {
       unsubSettings?.();
@@ -316,6 +323,7 @@ async function createWorkerClient(extensionDir, runtimeRoot, configuredNodePath)
     mode: 'worker',
     runtimeRoot,
     nodeBin,
+    pluginDataDir: info.pluginDataDir || '',
     async handleApi(urlStr, method = 'GET', bodyText = '') {
       return httpJsonRequest(info.port, String(method || 'GET').toUpperCase(), urlStr || '/', bodyText);
     },

@@ -7,6 +7,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const vscode = require('vscode');
 const { createBackendClient } = require('./backend-client.cjs');
+const { createRemoteMirrorManager } = require('./remote-mirror.cjs');
 
 const DASHBOARD_VIEW_ID = 'agySyncDashboard.sidebarView';
 const DASHBOARD_CONTAINER_ID = 'agy-sync-dashboard';
@@ -347,6 +348,28 @@ async function activate(context) {
     }
   }
 
+  let remoteMirror = null;
+  if (!remoteHost && backend && String(vscode.env.remoteName || '').trim()) {
+    const localDataDir =
+      backend.pluginDataDir ||
+      path.join(os.homedir(), '.gemini', 'antigravity', 'sidecar_data', 'agy-sync-dashboard', 'dashboard', 'data');
+    remoteMirror = createRemoteMirrorManager({
+      vscode,
+      localDataDir,
+      onSynced: async (res) => {
+        if (!res?.active) return;
+        await backend.handleApi(
+          '/api/remote-mirror/notify',
+          'POST',
+          JSON.stringify({
+            deviceId: res.deviceId || '',
+            changed: Boolean(res.changed),
+          })
+        );
+      },
+    });
+  }
+
   const webviews = new Set();
 
   const broadcastMessage = (msg) => {
@@ -504,7 +527,25 @@ async function activate(context) {
           return;
         }
 
-        const res = await backend.handleApi(url, method, body);
+        let apiBody = body;
+        if (
+          remoteMirror &&
+          (parsed.pathname === '/api/sync' ||
+            (parsed.pathname === '/api/dashboard' && parsed.searchParams.get('force') === '1'))
+        ) {
+          const timeoutMs = parsed.pathname === '/api/sync' ? 5000 : 2500;
+          const mirrorRes = await remoteMirror.syncNow({ timeoutMs }).catch(() => null);
+          if (parsed.pathname === '/api/sync' && mirrorRes?.deviceId) {
+            try {
+              const parsedBody = body && body.trim() ? JSON.parse(body) : {};
+              apiBody = JSON.stringify({ ...parsedBody, activeRemoteDeviceId: mirrorRes.deviceId });
+            } catch {
+              apiBody = JSON.stringify({ activeRemoteDeviceId: mirrorRes.deviceId });
+            }
+          }
+        }
+
+        const res = await backend.handleApi(url, method, apiBody);
         void webview.postMessage({
           type: 'agy-api-res',
           id,
@@ -579,6 +620,9 @@ async function activate(context) {
     if (inFlightStatus) return;
     inFlightStatus = true;
     try {
+      if (remoteMirror && forceQuota) {
+        await remoteMirror.syncNow({ timeoutMs: 2500 }).catch(() => {});
+      }
       const q = forceQuota ? '?quotaRefresh=1' : '';
       const res = await backend.handleApi(`/api/dashboard${q}`, 'GET', '');
       if (res.ok && res.bodyText) {
@@ -620,18 +664,64 @@ async function activate(context) {
     },
   });
 
+  let remoteTimer = null;
+  if (remoteMirror) {
+    const initialRemoteTimer = setTimeout(() => {
+      void remoteMirror
+        .syncNow({ timeoutMs: 8000 })
+        .then((r) => {
+          if (r?.changed) void refreshStatusBar(false);
+        })
+        .catch(() => {});
+    }, 400);
+    initialRemoteTimer.unref?.();
+
+    remoteTimer = setInterval(() => {
+      if (!vscode.window.state.focused) return;
+      void remoteMirror
+        .syncIfNeeded({ timeoutMs: 8000 })
+        .then((r) => {
+          if (r?.changed) void refreshStatusBar(false);
+        })
+        .catch(() => {});
+    }, 10_000);
+    remoteTimer.unref?.();
+
+    context.subscriptions.push({
+      dispose() {
+        clearTimeout(initialRemoteTimer);
+        if (remoteTimer) clearInterval(remoteTimer);
+      },
+    });
+  }
+
   context.subscriptions.push(
     vscode.window.onDidChangeActiveColorTheme(() => {
       const { mode, themeCss } = buildVscodeThemeCss();
       broadcastMessage({ type: 'agy-theme', mode, themeCss });
     }),
     vscode.window.onDidChangeWindowState((e) => {
-      if (e.focused) void refreshStatusBar(false);
+      if (e.focused) {
+        if (remoteMirror) {
+          void remoteMirror.syncIfNeeded({ timeoutMs: 4000 }).catch(() => {});
+        }
+        void refreshStatusBar(false);
+      }
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      if (remoteMirror) {
+        void remoteMirror.syncNow({ timeoutMs: 5000 }).catch(() => {});
+      }
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('agySyncDashboard.statusBar')) {
         scheduleStatusTimer();
         void refreshStatusBar(false);
+      }
+      if (e.affectsConfiguration('agySyncDashboard.remoteMirror') || e.affectsConfiguration('agySyncDashboard.remoteHome')) {
+        if (remoteMirror) {
+          void remoteMirror.syncNow({ timeoutMs: 5000 }).catch(() => {});
+        }
       }
     })
   );
