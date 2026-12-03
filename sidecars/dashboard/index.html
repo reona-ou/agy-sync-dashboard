@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Antigravity Sync Dashboard</title>
   <script src="preload.js"></script>
-  <link rel="stylesheet" href="theme.css?v=1.10.2">
-  <link rel="stylesheet" href="styles.css?v=1.10.2">
+  <link rel="stylesheet" href="theme.css?v=1.11.0">
+  <link rel="stylesheet" href="styles.css?v=1.11.0">
 </head>
 <body>
   <div class="shell">
@@ -56,27 +56,26 @@
 
       <section class="panel" role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" hidden>
         <div class="stack">
+          <div id="settings-scope-bar" class="scope-bar" hidden role="tablist" aria-label="设备设置切换">
+            <button type="button" class="scope-btn" role="tab" aria-selected="false" data-scope="remote" id="scope-btn-remote">
+              <span class="scope-dot" id="scope-remote-dot"></span>
+              <span class="scope-label" id="scope-remote-label">远程设备</span>
+            </button>
+            <button type="button" class="scope-btn" role="tab" aria-selected="true" data-scope="local" id="scope-btn-local">
+              <span class="scope-label" id="scope-local-label">本机设备</span>
+            </button>
+          </div>
+
+          <div id="settings-local-pane" class="stack">
           <article class="card settings-card">
           <div class="card-head">
             <h2 class="card-title" id="ui-settings-title">多设备同步配置</h2>
             <div class="card-head-tags">
               <span class="mono tag accent" id="settings-version" hidden>--</span>
-              <span class="mono tag accent" id="settings-remote-device-id" hidden>--</span>
               <span class="mono tag" id="settings-device-id">--</span>
             </div>
           </div>
           <form id="settings-form" class="form-stack">
-            <div id="section-remote-device" class="subcard" hidden>
-              <div class="subcard-head">
-                <span class="subcard-title" id="ui-remote-section-title">SSH 远程设备</span>
-                <span class="tag accent" id="remote-device-status">已连接</span>
-              </div>
-              <div class="field-hint" id="remote-device-meta"></div>
-              <label class="field">
-                <span class="field-label" id="ui-label-remotedevicename">远程设备显示名称</span>
-                <input class="input" id="input-remote-devicename" name="remoteDeviceName" type="text" maxlength="48" autocomplete="off">
-              </label>
-            </div>
 
             <div class="field">
               <span class="field-label" id="ui-label-syncmode">同步方式</span>
@@ -184,10 +183,130 @@
 
           <div class="diag-box" id="settings-diag"></div>
           </article>
+          </div>
+
+          <div id="settings-remote-pane" class="stack" hidden>
+            <article class="card settings-card">
+              <div class="card-head">
+                <h2 class="card-title" id="ui-remote-page-title">远程设备同步配置</h2>
+                <div class="card-head-tags">
+                  <span class="tag accent" id="remote-page-status">已连接</span>
+                  <span class="mono tag" id="remote-page-device-id">--</span>
+                </div>
+              </div>
+
+              <div class="subcard" id="remote-sync-explain">
+                <div class="subcard-head">
+                  <span class="subcard-title" id="ui-remote-how-title">远程设备如何同步</span>
+                </div>
+                <div class="field-hint" id="remote-how-desc"></div>
+              </div>
+
+              <div id="remote-unmirrored-box" class="test-box err" hidden></div>
+
+              <form id="remote-settings-form" class="form-stack" hidden>
+                <div class="field">
+                  <span class="field-label" id="ui-remote-label-syncmode">远端同步方式</span>
+                  <div class="mode-grid" id="remote-sync-mode-group" role="radiogroup" aria-label="远端同步方式">
+                    <button type="button" class="mode-btn" role="radio" aria-checked="false" data-mode="folder" id="remote-mode-btn-folder">同步目录</button>
+                    <button type="button" class="mode-btn" role="radio" aria-checked="false" data-mode="webdav" id="remote-mode-btn-webdav">WebDAV</button>
+                    <button type="button" class="mode-btn" role="radio" aria-checked="false" data-mode="both" id="remote-mode-btn-both">目录 + WebDAV</button>
+                    <button type="button" class="mode-btn" role="radio" aria-checked="true" data-mode="local-only" id="remote-mode-btn-local">仅随 SSH 镜像</button>
+                  </div>
+                </div>
+
+                <div id="remote-section-folder" class="subcard" hidden>
+                  <div class="subcard-head">
+                    <span class="subcard-title" id="ui-remote-folder-title">远端同步目录 (远程主机 Linux 路径)</span>
+                    <button type="button" class="chip-btn" id="btn-remote-test-folder">测试目录</button>
+                  </div>
+                  <div class="input-with-btn">
+                    <input class="input mono" id="input-remote-syncdir" name="remoteSyncDir" type="text" placeholder="/home/user/Sync/agy-sync-dashboard" autocomplete="off">
+                    <button type="button" class="icon-btn" id="btn-remote-pick-folder">选择目录…</button>
+                  </div>
+                </div>
+
+                <div id="remote-section-webdav" class="subcard" hidden>
+                  <div class="subcard-head">
+                    <span class="subcard-title" id="ui-remote-webdav-title">远端 WebDAV 云同步</span>
+                    <button type="button" class="chip-btn" id="btn-remote-test-webdav">测试连接</button>
+                  </div>
+                  <div class="presets-row">
+                    <span class="field-label" id="ui-remote-presets-label">常用模板:</span>
+                    <button type="button" class="chip-btn" data-remote-dav-url="https://dav.jianguoyun.com/dav/" id="remote-preset-jianguoyun">坚果云</button>
+                    <button type="button" class="chip-btn" data-remote-dav-url="http://127.0.0.1:5244/dav" id="remote-preset-alist">Alist</button>
+                    <button type="button" class="chip-btn" data-remote-dav-url="https://cloud.example.com/remote.php/dav/files/USERNAME" id="remote-preset-nextcloud">Nextcloud</button>
+                  </div>
+                  <label class="field">
+                    <span class="field-label" id="ui-remote-label-davurl">服务器地址 (URL)</span>
+                    <input class="input mono" id="input-remote-dav-url" name="remoteDavUrl" type="url" placeholder="https://dav.jianguoyun.com/dav/" autocomplete="off">
+                  </label>
+                  <label class="field">
+                    <span class="field-label" id="ui-remote-label-davpath">远端同步子目录</span>
+                    <input class="input mono" id="input-remote-dav-path" name="remoteDavPath" type="text" placeholder="/agy-sync-dashboard" autocomplete="off">
+                  </label>
+                  <div class="field-grid">
+                    <label class="field">
+                      <span class="field-label" id="ui-remote-label-davuser">用户名</span>
+                      <input class="input" id="input-remote-dav-user" name="remoteDavUser" type="text" autocomplete="off">
+                    </label>
+                    <label class="field">
+                      <span class="field-label" id="ui-remote-label-davpass">应用密码</span>
+                      <div class="input-with-btn">
+                        <input class="input" id="input-remote-dav-pass" name="remoteDavPass" type="password" placeholder="输入密码 / 应用密码" autocomplete="off">
+                        <button type="button" class="chip-btn" id="btn-remote-clear-davpass" hidden>清除</button>
+                      </div>
+                    </label>
+                  </div>
+                  <div class="field-hint" id="remote-dav-pass-hint" hidden></div>
+                </div>
+
+                <div id="remote-test-result-box" class="test-box" hidden aria-live="polite"></div>
+
+                <div class="subcard">
+                  <div class="subcard-head">
+                    <span class="subcard-title" id="ui-remote-prefs-title">远程设备与采集设置</span>
+                  </div>
+                  <div class="field-grid">
+                    <label class="field">
+                      <span class="field-label" id="ui-remote-label-devicename">远程设备显示名称</span>
+                      <input class="input" id="input-remote-devicename" name="remoteDeviceName" type="text" maxlength="48" autocomplete="off">
+                    </label>
+                    <label class="field">
+                      <span class="field-label" id="ui-remote-label-interval">独立采集周期 (秒)</span>
+                      <div class="input-with-unit">
+                        <input class="input mono" id="input-remote-interval" name="remoteSyncIntervalSec" type="number" min="3" max="86400" step="1" placeholder="600" autocomplete="off">
+                        <span class="input-unit">s</span>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="form-actions">
+                  <button type="submit" class="primary-btn" id="btn-save-remote-settings">保存远端配置</button>
+                  <span class="save-msg" id="remote-settings-feedback" aria-live="polite"></span>
+                </div>
+              </form>
+
+              <div class="subcard" id="remote-collector-box" hidden>
+                <div class="subcard-head">
+                  <span class="subcard-title" id="ui-remote-collector-title">断开 SSH 后的独立后台同步</span>
+                  <span class="tag" id="remote-collector-badge">--</span>
+                </div>
+                <div class="field-hint" id="remote-collector-hint"></div>
+                <div class="input-with-btn">
+                  <input class="input mono" id="input-remote-collector-cmd" type="text" readonly>
+                  <button type="button" class="chip-btn" id="btn-copy-remote-cmd">复制命令</button>
+                </div>
+              </div>
+
+              <div class="diag-box" id="remote-settings-diag"></div>
+            </article>
+          </div>
         </div>
       </section>
     </main>
   </div>
-  <script src="app.js?v=1.10.2"></script>
+  <script src="app.js?v=1.11.0"></script>
 </body>
 </html>

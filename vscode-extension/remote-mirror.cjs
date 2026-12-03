@@ -8,6 +8,9 @@ const path = require('node:path');
 
 const FILE_TYPE_FILE = 1;
 const FILE_TYPE_DIRECTORY = 2;
+const FILE_TYPE_SYMLINK = 64;
+const VALID_SYNC_MODES = ['folder', 'webdav', 'both', 'local-only'];
+const DEFAULT_REMOTE_SYNC_INTERVAL_MS = 600_000;
 
 function sanitizeSlug(raw) {
   return (
@@ -31,7 +34,8 @@ function isRemoteWorkspaceHost(env = {}) {
 }
 
 function isDirType(type) {
-  return (Number(type || 0) & FILE_TYPE_DIRECTORY) !== 0;
+  const n = Number(type || 0);
+  return (n & FILE_TYPE_DIRECTORY) !== 0 || (n & FILE_TYPE_SYMLINK) !== 0;
 }
 
 function isFileType(type) {
@@ -84,7 +88,7 @@ function parseSshConfigUser(hostAlias, sshConfigText) {
   for (const rawLine of String(sshConfigText).split(/\r?\n/)) {
     const line = rawLine.replace(/#.*$/, '').trim();
     if (!line) continue;
-    const m = line.match(/^([A-Za-z0-9_-]+)\s+(.+)$/);
+    const m = line.match(/^([A-Za-z0-9_-]+)(?:\s*=\s*|\s+)(.+)$/);
     if (!m) continue;
     const key = m[1].toLowerCase();
     const val = m[2].trim();
@@ -117,20 +121,85 @@ function parseSshConfigUser(hostAlias, sshConfigText) {
   return '';
 }
 
+function resolveSshIncludePaths(pattern, sshDir, baseHome) {
+  const raw = String(pattern || '').trim().replace(/^["']|["']$/g, '');
+  if (!raw) return [];
+  const expanded = raw.startsWith('~/') && baseHome ? path.join(baseHome, raw.slice(2)) : raw;
+  const resolved = path.isAbsolute(expanded) ? expanded : path.join(sshDir, expanded);
+  if (!resolved.includes('*') && !resolved.includes('?')) {
+    return fs.existsSync(resolved) ? [resolved] : [];
+  }
+  const dir = path.dirname(resolved);
+  const filePattern = path.basename(resolved);
+  if (!dir || dir.includes('*') || dir.includes('?') || !fs.existsSync(dir)) return [];
+  try {
+    const regexStr =
+      '^' +
+      filePattern
+        .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+        .replace(/\*/g, '.*')
+        .replace(/\?/g, '.') +
+      '$';
+    const re = new RegExp(regexStr);
+    return fs
+      .readdirSync(dir)
+      .filter((name) => re.test(name))
+      .sort()
+      .map((name) => path.join(dir, name));
+  } catch {
+    return [];
+  }
+}
+
 function readLocalSshUser(hostAlias, homeDir = os.homedir()) {
   if (!hostAlias || !homeDir) return '';
-  try {
-    const cfgPath = path.join(homeDir, '.ssh', 'config');
-    if (!fs.existsSync(cfgPath)) return '';
-    return parseSshConfigUser(hostAlias, fs.readFileSync(cfgPath, 'utf8'));
-  } catch {
-    return '';
-  }
+  const sshDir = path.join(homeDir, '.ssh');
+  const rootCfg = path.join(sshDir, 'config');
+  if (!fs.existsSync(rootCfg)) return '';
+
+  const visited = new Set();
+  const chunks = [];
+  const collectConfig = (cfgPath, depth = 0) => {
+    if (depth > 4) return;
+    const norm = path.resolve(cfgPath);
+    if (visited.has(norm)) return;
+    visited.add(norm);
+    let text = '';
+    try {
+      text = fs.readFileSync(norm, 'utf8');
+    } catch {
+      return;
+    }
+    const localLines = [];
+    for (const rawLine of text.split(/\r?\n/)) {
+      const stripped = rawLine.replace(/#.*$/, '').trim();
+      const incMatch = stripped.match(/^include(?:\s*=\s*|\s+)(.+)$/i);
+      if (incMatch) {
+        if (localLines.length) {
+          chunks.push(localLines.join('\n'));
+          localLines.length = 0;
+        }
+        const patterns = incMatch[1].match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
+        for (const p of patterns) {
+          for (const incFile of resolveSshIncludePaths(p, sshDir, homeDir)) {
+            collectConfig(incFile, depth + 1);
+          }
+        }
+      } else {
+        localLines.push(rawLine);
+      }
+    }
+    if (localLines.length) chunks.push(localLines.join('\n'));
+  };
+
+  collectConfig(rootCfg, 0);
+  if (!chunks.length) return '';
+  return parseSshConfigUser(hostAlias, chunks.join('\n'));
 }
 
 function extractHomeFromUriPath(uriPath) {
   const p = String(uriPath || '').replace(/\\/g, '/');
-  let m = p.match(/^(\/home\/[^/]+)(?:\/|$)/);
+  let m = p.match(/^(\/(?:[^/]+\/)?home\/[^/]+)(?:\/|$)/);
   if (m) return m[1];
   m = p.match(/^(\/Users\/[^/]+)(?:\/|$)/);
   if (m) return m[1];
@@ -158,23 +227,47 @@ function collectRemoteWorkspaceUris(vscodeApi) {
   for (const group of vscodeApi?.window?.tabGroups?.all || []) {
     for (const tab of group?.tabs || []) {
       pushUri(tab?.input?.uri);
+      pushUri(tab?.input?.modified);
+      pushUri(tab?.input?.original);
     }
+  }
+  for (const term of vscodeApi?.window?.terminals || []) {
+    const cwd = term?.creationOptions?.cwd;
+    if (cwd && typeof cwd === 'object') pushUri(cwd);
   }
   return uris;
 }
 
 function detectRemoteTarget(vscodeApi) {
   const env = vscodeApi?.env || {};
-  const remoteName = String(env.remoteName || '').trim();
-  if (!remoteName || isRemoteWorkspaceHost(env)) return null;
-
+  const rawRemoteName = String(env.remoteName || '').trim();
   const sampleUris = collectRemoteWorkspaceUris(vscodeApi);
-  const authority =
-    sampleUris[0]?.authority ||
-    (typeof env.remoteAuthority === 'string' ? env.remoteAuthority.trim() : '');
-  if (!authority) return null;
+  if ((!rawRemoteName && sampleUris.length === 0) || isRemoteWorkspaceHost(env)) return null;
 
+  let envAuthority = '';
+  try {
+    // `vscode.env.remoteAuthority` is a proposed API (`resolvers`) in VS Code and throws in
+    // packaged VSIX installs unless explicitly enabled; fall back cleanly when unavailable.
+    if (typeof env.remoteAuthority === 'string') {
+      envAuthority = env.remoteAuthority.trim();
+    }
+  } catch {
+    envAuthority = '';
+  }
+  const authority = sampleUris[0]?.authority || envAuthority;
   const hostInfo = parseHostInfoFromAuthority(authority);
+  const remoteName = rawRemoteName || hostInfo.kind || 'remote';
+
+  if (!authority) {
+    return {
+      remoteName,
+      authority: '',
+      hostAlias: '',
+      user: '',
+      sampleUris,
+    };
+  }
+
   return {
     remoteName,
     authority,
@@ -184,125 +277,222 @@ function detectRemoteTarget(vscodeApi) {
   };
 }
 
-function makeRemoteUri(vscodeApi, authority, remotePath) {
+function makeRemoteUri(vscodeApi, authority, remotePath, baseUri = null) {
   const clean = String(remotePath || '/').replace(/\\/g, '/');
+  const normPath = clean.startsWith('/') ? clean : `/${clean}`;
+  if (baseUri && typeof baseUri.with === 'function' && baseUri.authority === authority) {
+    return baseUri.with({ path: normPath, query: '', fragment: '' });
+  }
   if (vscodeApi?.Uri?.from) {
     return vscodeApi.Uri.from({
       scheme: 'vscode-remote',
       authority,
-      path: clean.startsWith('/') ? clean : `/${clean}`,
+      path: normPath,
     });
   }
   return {
     scheme: 'vscode-remote',
     authority,
-    path: clean.startsWith('/') ? clean : `/${clean}`,
+    path: normPath,
     toString() {
       return `vscode-remote://${authority}${this.path}`;
     },
   };
 }
 
-async function statRemote(vscodeApi, authority, remotePath) {
+async function statRemote(vscodeApi, authority, remotePath, baseUri = null) {
   try {
-    return await vscodeApi.workspace.fs.stat(makeRemoteUri(vscodeApi, authority, remotePath));
+    return await vscodeApi.workspace.fs.stat(makeRemoteUri(vscodeApi, authority, remotePath, baseUri));
   } catch {
     return null;
   }
 }
 
-async function readRemoteFile(vscodeApi, authority, remotePath) {
+async function readRemoteFile(vscodeApi, authority, remotePath, baseUri = null) {
   try {
-    const bytes = await vscodeApi.workspace.fs.readFile(makeRemoteUri(vscodeApi, authority, remotePath));
+    const bytes = await vscodeApi.workspace.fs.readFile(makeRemoteUri(vscodeApi, authority, remotePath, baseUri));
     return Buffer.from(bytes);
   } catch {
     return null;
   }
 }
 
-async function readRemoteDir(vscodeApi, authority, remotePath) {
+async function readRemoteDir(vscodeApi, authority, remotePath, baseUri = null) {
   try {
-    return await vscodeApi.workspace.fs.readDirectory(makeRemoteUri(vscodeApi, authority, remotePath));
+    return await vscodeApi.workspace.fs.readDirectory(makeRemoteUri(vscodeApi, authority, remotePath, baseUri));
   } catch {
     return null;
   }
 }
 
-async function writeRemoteFile(vscodeApi, authority, remotePath, content) {
+async function writeRemoteFile(vscodeApi, authority, remotePath, content, baseUri = null) {
   const fsApi = vscodeApi?.workspace?.fs;
   if (!fsApi?.writeFile) return false;
   try {
     const dir = path.posix.dirname(remotePath);
     if (fsApi.createDirectory && dir && dir !== '/') {
-      await fsApi.createDirectory(makeRemoteUri(vscodeApi, authority, dir));
+      await fsApi.createDirectory(makeRemoteUri(vscodeApi, authority, dir, baseUri));
     }
     const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
-    await fsApi.writeFile(makeRemoteUri(vscodeApi, authority, remotePath), buf);
+    await fsApi.writeFile(makeRemoteUri(vscodeApi, authority, remotePath, baseUri), buf);
     return true;
   } catch {
     return false;
   }
 }
 
+async function isRemoteDirectory(vscodeApi, authority, remotePath, baseUri = null) {
+  const st = await statRemote(vscodeApi, authority, remotePath, baseUri);
+  if (!st) return { ok: false, mtime: 0 };
+  if (isDirType(st.type)) return { ok: true, mtime: Number(st.mtime || 0) };
+  // Symlink without Directory bit: probe via readDirectory.
+  if ((Number(st.type || 0) & 64) !== 0) {
+    const entries = await readRemoteDir(vscodeApi, authority, remotePath, baseUri);
+    if (Array.isArray(entries)) return { ok: true, mtime: Number(st.mtime || 0) };
+  }
+  return { ok: false, mtime: 0 };
+}
+
+async function findAgyHomeInCandidates(vscodeApi, authority, candList, baseUri = null) {
+  for (const cand of candList) {
+    const convDir = await isRemoteDirectory(vscodeApi, authority, `${cand}/.gemini/antigravity/conversations`, baseUri);
+    if (convDir.ok) return { home: cand, hasAgyDir: true, hasConversationsDir: true };
+  }
+  for (const cand of candList) {
+    const agyDir = await isRemoteDirectory(vscodeApi, authority, `${cand}/.gemini/antigravity`, baseUri);
+    if (agyDir.ok) return { home: cand, hasAgyDir: true, hasConversationsDir: false };
+  }
+  return null;
+}
+
+function parsePasswdHomeCandidates(passwdText, preferredUsers = []) {
+  if (!passwdText) return [];
+  const prefSet = new Set(preferredUsers.map((u) => String(u || '').trim()).filter(Boolean));
+  const preferred = [];
+  const secondary = [];
+  for (const rawLine of String(passwdText).split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const parts = line.split(':');
+    if (parts.length < 7) continue;
+    const [uname, , uidStr, , , homeDir, shell] = parts;
+    if (!homeDir || !homeDir.startsWith('/')) continue;
+    if (prefSet.has(uname)) {
+      preferred.push(homeDir);
+      continue;
+    }
+    const uid = Number(uidStr);
+    const nonInteractive = /(?:nologin|\/false|\/sync|\/halt|\/shutdown)$/.test(shell || '');
+    if (!nonInteractive && ((Number.isFinite(uid) && uid >= 1000 && uid < 65000) || uname === 'root')) {
+      secondary.push(homeDir);
+    }
+  }
+  return [...preferred, ...secondary];
+}
+
 async function resolveRemoteHome(vscodeApi, target, options = {}) {
   const candidates = [];
-  const addCandidate = (p) => {
+  const strongCandidates = [];
+  const baseUri = target.sampleUris?.[0] || null;
+  const addCandidate = (p, isStrong = false) => {
     const clean = String(p || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
-    if (clean && !candidates.includes(clean)) candidates.push(clean);
+    if (!clean) return;
+    if (!candidates.includes(clean)) candidates.push(clean);
+    if (isStrong && !strongCandidates.includes(clean)) strongCandidates.push(clean);
   };
 
   if (options.configuredRemoteHome) {
     const raw = String(options.configuredRemoteHome).trim().replace(/\\/g, '/');
-    addCandidate(raw.startsWith('/') ? raw : `/${raw}`);
+    addCandidate(raw.startsWith('/') ? raw : `/${raw}`, true);
   }
 
   for (const u of target.sampleUris || []) {
-    addCandidate(extractHomeFromUriPath(u?.path));
+    addCandidate(extractHomeFromUriPath(u?.path), true);
   }
 
   const users = [];
-  if (target.user) users.push(target.user);
+  const addUser = (u) => {
+    const clean = String(u || '').trim();
+    if (clean && !users.includes(clean)) users.push(clean);
+  };
+  addUser(target.user);
   const sshUser = readLocalSshUser(target.hostAlias, options.localHome);
-  if (sshUser && !users.includes(sshUser)) users.push(sshUser);
+  addUser(sshUser);
   try {
     const localUser = os.userInfo().username;
-    if (localUser && !users.includes(localUser)) users.push(localUser);
+    addUser(localUser);
+    addUser(localUser ? localUser.toLowerCase() : '');
   } catch {}
 
   for (const u of users) {
-    addCandidate(`/home/${u}`);
-    addCandidate(`/Users/${u}`);
+    if (u === 'root') {
+      addCandidate('/root', u === target.user || u === sshUser);
+    } else {
+      addCandidate(`/home/${u}`, u === target.user || u === sshUser);
+      addCandidate(`/Users/${u}`, u === target.user || u === sshUser);
+    }
   }
+  addCandidate('/root', false);
 
-  for (const cand of candidates) {
-    const convStat = await statRemote(vscodeApi, target.authority, `${cand}/.gemini/antigravity/conversations`);
-    if (convStat && isDirType(convStat.type)) return cand;
-  }
+  const directHit = await findAgyHomeInCandidates(vscodeApi, target.authority, candidates, baseUri);
+  if (directHit) return { ...directHit, triedHomes: candidates };
 
-  for (const cand of candidates) {
-    const agyStat = await statRemote(vscodeApi, target.authority, `${cand}/.gemini/antigravity`);
-    if (agyStat && isDirType(agyStat.type)) return cand;
-  }
-
-  const homeEntries = await readRemoteDir(vscodeApi, target.authority, '/home');
+  const homeEntries = await readRemoteDir(vscodeApi, target.authority, '/home', baseUri);
+  const scannedHomes = [];
   if (Array.isArray(homeEntries)) {
     let best = null;
     for (const [name, ftype] of homeEntries) {
-      if (!isDirType(ftype) || name.startsWith('.')) continue;
+      if ((!isDirType(ftype) && (Number(ftype || 0) & 64) === 0) || name.startsWith('.')) continue;
       const cand = `/home/${name}`;
+      scannedHomes.push(cand);
       if (candidates.includes(cand)) continue;
-      const convStat = await statRemote(vscodeApi, target.authority, `${cand}/.gemini/antigravity/conversations`);
-      if (convStat && isDirType(convStat.type)) {
-        const mtime = Number(convStat.mtime || 0);
-        if (!best || mtime > best.mtime) {
-          best = { home: cand, mtime };
+      candidates.push(cand);
+      const convDir = await isRemoteDirectory(vscodeApi, target.authority, `${cand}/.gemini/antigravity/conversations`, baseUri);
+      if (convDir.ok) {
+        if (!best || convDir.mtime > best.mtime) {
+          best = { home: cand, hasAgyDir: true, hasConversationsDir: true, mtime: convDir.mtime };
         }
       }
     }
-    if (best) return best.home;
+    if (best) return { home: best.home, hasAgyDir: true, hasConversationsDir: true, triedHomes: candidates };
+
+    for (const cand of scannedHomes) {
+      const agyDir = await isRemoteDirectory(vscodeApi, target.authority, `${cand}/.gemini/antigravity`, baseUri);
+      if (agyDir.ok) return { home: cand, hasAgyDir: true, hasConversationsDir: false, triedHomes: candidates };
+    }
   }
 
-  return null;
+  const passwdBuf = await readRemoteFile(vscodeApi, target.authority, '/etc/passwd', baseUri);
+  const passwdHomes = [];
+  if (passwdBuf) {
+    for (const h of parsePasswdHomeCandidates(passwdBuf.toString('utf8'), users)) {
+      if (!candidates.includes(h)) {
+        candidates.push(h);
+        passwdHomes.push(h);
+      }
+      if (!strongCandidates.includes(h)) strongCandidates.push(h);
+    }
+    if (passwdHomes.length) {
+      const passwdHit = await findAgyHomeInCandidates(vscodeApi, target.authority, passwdHomes, baseUri);
+      if (passwdHit) return { ...passwdHit, triedHomes: candidates };
+    }
+  }
+
+  // Fallback: identify a real remote home directory even when ~/.gemini/antigravity hasn't been created yet
+  // so the UI can report the connected SSH host and exact reason instead of silently hiding it.
+  const markerCheckOrder = [...strongCandidates, ...candidates.filter((c) => !strongCandidates.includes(c))];
+  for (const cand of markerCheckOrder) {
+    for (const marker of ['.gemini', '.antigravity-server', '.vscode-server']) {
+      const st = await isRemoteDirectory(vscodeApi, target.authority, `${cand}/${marker}`, baseUri);
+      if (st.ok) return { home: cand, hasAgyDir: false, hasConversationsDir: false, triedHomes: candidates };
+    }
+  }
+  for (const cand of strongCandidates) {
+    const st = await isRemoteDirectory(vscodeApi, target.authority, cand, baseUri);
+    if (st.ok) return { home: cand, hasAgyDir: false, hasConversationsDir: false, triedHomes: candidates };
+  }
+
+  return { home: null, hasAgyDir: false, hasConversationsDir: false, triedHomes: candidates };
 }
 
 function readJsonBufferSafe(buf, fallback = null) {
@@ -345,12 +535,12 @@ async function mapConcurrent(items, limit, worker) {
   return results;
 }
 
-async function resolveRemoteIdentity(vscodeApi, target, remoteHome, localDataDir) {
+async function resolveRemoteIdentity(vscodeApi, target, remoteHome, localDataDir, baseUri = null) {
   const remoteDataDir = `${remoteHome}/.gemini/antigravity/sidecar_data/agy-sync-dashboard/dashboard/data`;
   const [devBuf, cfgBuf, hostBuf] = await Promise.all([
-    readRemoteFile(vscodeApi, target.authority, `${remoteDataDir}/device.json`),
-    readRemoteFile(vscodeApi, target.authority, `${remoteDataDir}/config.json`),
-    readRemoteFile(vscodeApi, target.authority, '/etc/hostname'),
+    readRemoteFile(vscodeApi, target.authority, `${remoteDataDir}/device.json`, baseUri),
+    readRemoteFile(vscodeApi, target.authority, `${remoteDataDir}/config.json`, baseUri),
+    readRemoteFile(vscodeApi, target.authority, '/etc/hostname', baseUri),
   ]);
 
   const remoteDevice = readJsonBufferSafe(devBuf, null);
@@ -408,7 +598,8 @@ async function resolveRemoteIdentity(vscodeApi, target, remoteHome, localDataDir
     vscodeApi,
     target.authority,
     `${remoteDataDir}/device.json`,
-    JSON.stringify({ ...identity, createdAt: Date.now() }, null, 2) + '\n'
+    JSON.stringify({ ...identity, createdAt: Date.now() }, null, 2) + '\n',
+    baseUri
   );
 
   return identity;
@@ -417,20 +608,57 @@ async function resolveRemoteIdentity(vscodeApi, target, remoteHome, localDataDir
 async function syncRemoteMirrorOnce(vscodeApi, localDataDir, options = {}) {
   const target = detectRemoteTarget(vscodeApi);
   if (!target) {
-    return { active: false, reason: 'not-remote-ui' };
+    return { active: false, isRemote: false, reason: 'not-remote-ui' };
+  }
+  if (!target.authority) {
+    return {
+      active: false,
+      isRemote: true,
+      reason: 'authority-missing',
+      remoteName: target.remoteName,
+    };
   }
 
-  const remoteHome =
-    options.cachedHomes?.get(target.authority) ||
-    (await resolveRemoteHome(vscodeApi, target, options));
+  const baseUri = target.sampleUris?.[0] || null;
+  let remoteHome = options.cachedHomes?.get(target.authority) || null;
+  let hasAgyDir = Boolean(remoteHome);
+  let triedHomes = [];
   if (!remoteHome) {
-    return { active: false, reason: 'remote-home-not-found', authority: target.authority };
+    const resolved = await resolveRemoteHome(vscodeApi, target, options);
+    remoteHome = resolved?.home || null;
+    hasAgyDir = Boolean(resolved?.hasAgyDir);
+    triedHomes = resolved?.triedHomes || [];
+  }
+  if (!remoteHome) {
+    return {
+      active: false,
+      isRemote: true,
+      reason: 'remote-home-not-found',
+      remoteName: target.remoteName,
+      authority: target.authority,
+      hostAlias: target.hostAlias,
+      triedHomes,
+    };
+  }
+  if (!hasAgyDir) {
+    return {
+      active: false,
+      isRemote: true,
+      reason: 'remote-agy-dir-not-found',
+      remoteName: target.remoteName,
+      authority: target.authority,
+      hostAlias: target.hostAlias,
+      remoteHome,
+      hasAgyDir: false,
+      hasConversationsDir: false,
+      triedHomes,
+    };
   }
   options.cachedHomes?.set(target.authority, remoteHome);
 
   const identity =
     options.cachedIdentities?.get(`${target.authority}|${remoteHome}`) ||
-    (await resolveRemoteIdentity(vscodeApi, target, remoteHome, localDataDir));
+    (await resolveRemoteIdentity(vscodeApi, target, remoteHome, localDataDir, baseUri));
   options.cachedIdentities?.set(`${target.authority}|${remoteHome}`, identity);
 
   const mirrorDir = path.join(localDataDir, 'remote-mirrors', identity.deviceId);
@@ -452,7 +680,8 @@ async function syncRemoteMirrorOnce(vscodeApi, localDataDir, options = {}) {
 
   const remoteAgyDir = `${remoteHome}/.gemini/antigravity`;
   const remoteConvDir = `${remoteAgyDir}/conversations`;
-  const dirEntries = await readRemoteDir(vscodeApi, target.authority, remoteConvDir);
+  const dirEntries = await readRemoteDir(vscodeApi, target.authority, remoteConvDir, baseUri);
+  let dbCount = 0;
 
   if (Array.isArray(dirEntries)) {
     const fileSet = new Set();
@@ -462,6 +691,7 @@ async function syncRemoteMirrorOnce(vscodeApi, localDataDir, options = {}) {
       fileSet.add(name);
       if (name.endsWith('.db')) dbNames.push(name);
     }
+    dbCount = dbNames.length;
 
     const remoteDbSet = new Set(dbNames);
     const localEntries = await fsp.readdir(mirrorConvDir, { withFileTypes: true }).catch(() => []);
@@ -481,10 +711,10 @@ async function syncRemoteMirrorOnce(vscodeApi, localDataDir, options = {}) {
     }
 
     const stats = await mapConcurrent(dbNames, 8, async (dbName) => {
-      const dbSt = await statRemote(vscodeApi, target.authority, `${remoteConvDir}/${dbName}`);
+      const dbSt = await statRemote(vscodeApi, target.authority, `${remoteConvDir}/${dbName}`, baseUri);
       const walName = `${dbName}-wal`;
       const hasWal = fileSet.has(walName);
-      const walSt = hasWal ? await statRemote(vscodeApi, target.authority, `${remoteConvDir}/${walName}`) : null;
+      const walSt = hasWal ? await statRemote(vscodeApi, target.authority, `${remoteConvDir}/${walName}`, baseUri) : null;
       const sig = dbSt
         ? `${Math.floor(dbSt.mtime || 0)}:${Number(dbSt.size || 0)}|${Math.floor(walSt?.mtime || 0)}:${Number(walSt?.size || 0)}`
         : '';
@@ -507,11 +737,11 @@ async function syncRemoteMirrorOnce(vscodeApi, localDataDir, options = {}) {
     }
 
     await mapConcurrent(toDownload, 4, async (item) => {
-      const dbBuf = await readRemoteFile(vscodeApi, target.authority, `${remoteConvDir}/${item.dbName}`);
+      const dbBuf = await readRemoteFile(vscodeApi, target.authority, `${remoteConvDir}/${item.dbName}`, baseUri);
       if (!dbBuf) return;
       await writeFileAtomic(path.join(mirrorConvDir, item.dbName), dbBuf);
       if (item.hasWal) {
-        const walBuf = await readRemoteFile(vscodeApi, target.authority, `${remoteConvDir}/${item.walName}`);
+        const walBuf = await readRemoteFile(vscodeApi, target.authority, `${remoteConvDir}/${item.walName}`, baseUri);
         if (walBuf) {
           await writeFileAtomic(path.join(mirrorConvDir, item.walName), walBuf);
         }
@@ -524,19 +754,19 @@ async function syncRemoteMirrorOnce(vscodeApi, localDataDir, options = {}) {
 
   // Mirror conversation_summaries.db incrementally so titles and timestamps stay accurate.
   const sumName = 'conversation_summaries.db';
-  const sumSt = await statRemote(vscodeApi, target.authority, `${remoteAgyDir}/${sumName}`);
+  const sumSt = await statRemote(vscodeApi, target.authority, `${remoteAgyDir}/${sumName}`, baseUri);
   if (sumSt) {
-    const sumWalSt = await statRemote(vscodeApi, target.authority, `${remoteAgyDir}/${sumName}-wal`);
+    const sumWalSt = await statRemote(vscodeApi, target.authority, `${remoteAgyDir}/${sumName}-wal`, baseUri);
     const sumSig = `${Math.floor(sumSt.mtime || 0)}:${Number(sumSt.size || 0)}|${Math.floor(sumWalSt?.mtime || 0)}:${Number(sumWalSt?.size || 0)}`;
     nextSigs[sumName] = sumSig;
     const localSum = path.join(mirrorDir, sumName);
     const localSumWal = path.join(mirrorDir, `${sumName}-wal`);
     if (prevSigs[sumName] !== sumSig || !fs.existsSync(localSum)) {
-      const sumBuf = await readRemoteFile(vscodeApi, target.authority, `${remoteAgyDir}/${sumName}`);
+      const sumBuf = await readRemoteFile(vscodeApi, target.authority, `${remoteAgyDir}/${sumName}`, baseUri);
       if (sumBuf) {
         await writeFileAtomic(localSum, sumBuf);
         if (sumWalSt) {
-          const walBuf = await readRemoteFile(vscodeApi, target.authority, `${remoteAgyDir}/${sumName}-wal`);
+          const walBuf = await readRemoteFile(vscodeApi, target.authority, `${remoteAgyDir}/${sumName}-wal`, baseUri);
           if (walBuf) await writeFileAtomic(localSumWal, walBuf);
         } else {
           await fsp.unlink(localSumWal).catch(() => {});
@@ -568,9 +798,15 @@ async function syncRemoteMirrorOnce(vscodeApi, localDataDir, options = {}) {
 
   return {
     active: true,
+    isRemote: true,
+    remoteName: target.remoteName,
+    authority: target.authority,
+    hostAlias: target.hostAlias,
     deviceId: identity.deviceId,
     deviceName: identity.deviceName,
     remoteHome,
+    hasConversationsDir: Array.isArray(dirEntries),
+    dbCount,
     changedCount,
     changed: changedCount > 0 || identityChanged,
   };
@@ -618,20 +854,21 @@ async function renameRemoteDevice(vscodeApi, localDataDir, deviceId, newDeviceNa
   const target = detectRemoteTarget(vscodeApi);
   const authority = meta?.authority || target?.authority || '';
   const remoteHome = meta?.remoteHome || '';
+  const baseUri = target?.sampleUris?.[0] || null;
   if (authority && remoteHome) {
     const remoteDataDir = `${remoteHome}/.gemini/antigravity/sidecar_data/agy-sync-dashboard/dashboard/data`;
-    const devBuf = await readRemoteFile(vscodeApi, authority, `${remoteDataDir}/device.json`);
+    const devBuf = await readRemoteFile(vscodeApi, authority, `${remoteDataDir}/device.json`, baseUri);
     const remoteDev = readJsonBufferSafe(devBuf, null);
     if (remoteDev && remoteDev.deviceId === cleanId) {
       remoteDev.deviceName = cleanName;
-      await writeRemoteFile(vscodeApi, authority, `${remoteDataDir}/device.json`, JSON.stringify(remoteDev, null, 2) + '\n');
+      await writeRemoteFile(vscodeApi, authority, `${remoteDataDir}/device.json`, JSON.stringify(remoteDev, null, 2) + '\n', baseUri);
     }
-    const cfgBuf = await readRemoteFile(vscodeApi, authority, `${remoteDataDir}/config.json`);
+    const cfgBuf = await readRemoteFile(vscodeApi, authority, `${remoteDataDir}/config.json`, baseUri);
     const remoteCfg = readJsonBufferSafe(cfgBuf, null);
     if (remoteCfg && typeof remoteCfg === 'object') {
       remoteCfg.deviceName = cleanName;
       remoteCfg.updatedAt = Date.now();
-      await writeRemoteFile(vscodeApi, authority, `${remoteDataDir}/config.json`, JSON.stringify(remoteCfg, null, 2) + '\n');
+      await writeRemoteFile(vscodeApi, authority, `${remoteDataDir}/config.json`, JSON.stringify(remoteCfg, null, 2) + '\n', baseUri);
     }
     const cacheKey = `${authority}|${remoteHome}`;
     const cached = options.cachedIdentities?.get(cacheKey);
@@ -641,6 +878,275 @@ async function renameRemoteDevice(vscodeApi, localDataDir, deviceId, newDeviceNa
   }
 
   return true;
+}
+
+function normalizeRemoteWebDavConfig(raw = {}) {
+  const url = String(raw?.url || '').trim().replace(/\/+$/, '');
+  let remotePath = String(raw?.remotePath || '/agy-sync-dashboard').trim();
+  if (!remotePath) remotePath = '/agy-sync-dashboard';
+  remotePath = '/' + remotePath.replace(/^\/+/, '').replace(/\/+$/, '');
+  if (remotePath === '/') remotePath = '/agy-sync-dashboard';
+  return {
+    url,
+    remotePath,
+    username: String(raw?.username || '').trim(),
+    password: typeof raw?.password === 'string' ? raw.password : '',
+  };
+}
+
+function redactRemoteWebDavConfig(raw = {}) {
+  const norm = normalizeRemoteWebDavConfig(raw);
+  return {
+    url: norm.url,
+    remotePath: norm.remotePath,
+    username: norm.username,
+    hasPassword: Boolean(norm.password),
+  };
+}
+
+function sanitizeRemoteConfig(config = {}, fallbackName = '') {
+  const syncDir = String(config?.syncDir || '').trim();
+  const syncMode = VALID_SYNC_MODES.includes(config?.syncMode)
+    ? config.syncMode
+    : syncDir
+      ? 'folder'
+      : 'local-only';
+  return {
+    syncMode,
+    syncDir,
+    webdav: redactRemoteWebDavConfig(config?.webdav || {}),
+    deviceName: String(config?.deviceName || fallbackName || '').trim(),
+    syncIntervalMs: Number(config?.syncIntervalMs || DEFAULT_REMOTE_SYNC_INTERVAL_MS),
+    updatedAt: Number(config?.updatedAt || 0),
+  };
+}
+
+function resolveRemoteDeviceContext(vscodeApi, localDataDir, deviceId) {
+  const cleanId = String(deviceId || '').trim();
+  if (!cleanId) return null;
+  const mirrorDir = path.join(localDataDir, 'remote-mirrors', cleanId);
+  const metaPath = path.join(mirrorDir, 'meta.json');
+  let meta = null;
+  try {
+    if (fs.existsSync(metaPath)) {
+      meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    }
+  } catch {
+    meta = null;
+  }
+  const target = detectRemoteTarget(vscodeApi);
+  const authority = meta?.authority || target?.authority || '';
+  const remoteHome = meta?.remoteHome || '';
+  const baseUri = target?.sampleUris?.[0] || null;
+  if (!authority || !remoteHome) return null;
+  const remoteDataDir = `${remoteHome}/.gemini/antigravity/sidecar_data/agy-sync-dashboard/dashboard/data`;
+  return {
+    cleanId,
+    meta,
+    metaPath,
+    authority,
+    remoteHome,
+    baseUri,
+    remoteDataDir,
+    configPath: `${remoteDataDir}/config.json`,
+    devicePath: `${remoteDataDir}/device.json`,
+  };
+}
+
+function mergeRemoteConfigDraft(baseConfig = {}, patch = {}, fallbackName = '') {
+  const curWebDav = normalizeRemoteWebDavConfig(baseConfig?.webdav || {});
+  const next = {
+    syncMode: VALID_SYNC_MODES.includes(baseConfig?.syncMode)
+      ? baseConfig.syncMode
+      : baseConfig?.syncDir
+        ? 'folder'
+        : 'local-only',
+    syncDir: String(baseConfig?.syncDir || '').trim(),
+    webdav: curWebDav,
+    deviceName: String(baseConfig?.deviceName || fallbackName || '').trim(),
+    language: String(baseConfig?.language || 'zh-CN'),
+    syncIntervalMs: Number(baseConfig?.syncIntervalMs || DEFAULT_REMOTE_SYNC_INTERVAL_MS),
+    checkUpdatesOnStartup: baseConfig?.checkUpdatesOnStartup !== false,
+    updatedAt: Number(baseConfig?.updatedAt || 0),
+  };
+
+  if (typeof patch?.syncMode === 'string' && VALID_SYNC_MODES.includes(patch.syncMode)) {
+    next.syncMode = patch.syncMode;
+  }
+  if (typeof patch?.syncDir === 'string') {
+    next.syncDir = patch.syncDir.trim();
+    if (!patch.syncMode && next.syncDir && next.syncMode === 'local-only') {
+      next.syncMode = 'folder';
+    }
+  }
+  if (patch?.webdav && typeof patch.webdav === 'object') {
+    const inc = patch.webdav;
+    const mergedPass =
+      inc.clearPassword === true
+        ? ''
+        : typeof inc.password === 'string' && inc.password.length > 0
+          ? inc.password
+          : curWebDav.password;
+    next.webdav = normalizeRemoteWebDavConfig({
+      url: typeof inc.url === 'string' ? inc.url : curWebDav.url,
+      remotePath: typeof inc.remotePath === 'string' ? inc.remotePath : curWebDav.remotePath,
+      username: typeof inc.username === 'string' ? inc.username : curWebDav.username,
+      password: mergedPass,
+    });
+  }
+  if (typeof patch?.deviceName === 'string' && patch.deviceName.trim()) {
+    next.deviceName = patch.deviceName.trim();
+  }
+  if (typeof patch?.syncIntervalMs === 'number' && Number.isFinite(patch.syncIntervalMs)) {
+    next.syncIntervalMs = Math.min(86_400_000, Math.max(3000, Math.floor(patch.syncIntervalMs)));
+  }
+  return next;
+}
+
+async function getRemoteDeviceSettings(vscodeApi, localDataDir, deviceId) {
+  const ctx = resolveRemoteDeviceContext(vscodeApi, localDataDir, deviceId);
+  if (!ctx) {
+    return { ok: false, error: 'Active remote device not found' };
+  }
+  const [cfgBuf, devBuf, timerSt] = await Promise.all([
+    readRemoteFile(vscodeApi, ctx.authority, ctx.configPath, ctx.baseUri),
+    readRemoteFile(vscodeApi, ctx.authority, ctx.devicePath, ctx.baseUri),
+    statRemote(
+      vscodeApi,
+      ctx.authority,
+      `${ctx.remoteHome}/.config/systemd/user/agy-sync-collector.timer`,
+      ctx.baseUri
+    ),
+  ]);
+  const rawCfg = readJsonBufferSafe(cfgBuf, {}) || {};
+  const rawDev = readJsonBufferSafe(devBuf, null);
+  const fallbackName = rawDev?.deviceName || ctx.meta?.deviceName || ctx.meta?.hostname || '';
+  return {
+    ok: true,
+    deviceId: ctx.cleanId,
+    authority: ctx.authority,
+    remoteHome: ctx.remoteHome,
+    configPath: ctx.configPath,
+    hasConfigFile: Boolean(cfgBuf),
+    hasSystemdTimer: Boolean(timerSt),
+    settings: sanitizeRemoteConfig(rawCfg, fallbackName),
+  };
+}
+
+async function buildRemoteWebDavDraft(vscodeApi, localDataDir, deviceId, patch = {}) {
+  const ctx = resolveRemoteDeviceContext(vscodeApi, localDataDir, deviceId);
+  if (!ctx) return null;
+  const cfgBuf = await readRemoteFile(vscodeApi, ctx.authority, ctx.configPath, ctx.baseUri);
+  const rawCfg = readJsonBufferSafe(cfgBuf, {}) || {};
+  return mergeRemoteConfigDraft(rawCfg, patch, ctx.meta?.deviceName || '');
+}
+
+async function updateRemoteDeviceSettings(vscodeApi, localDataDir, deviceId, patch = {}, options = {}) {
+  const ctx = resolveRemoteDeviceContext(vscodeApi, localDataDir, deviceId);
+  if (!ctx) {
+    return { ok: false, error: 'Active remote device not found' };
+  }
+  const [cfgBuf, devBuf] = await Promise.all([
+    readRemoteFile(vscodeApi, ctx.authority, ctx.configPath, ctx.baseUri),
+    readRemoteFile(vscodeApi, ctx.authority, ctx.devicePath, ctx.baseUri),
+  ]);
+  const rawCfg = readJsonBufferSafe(cfgBuf, {}) || {};
+  const rawDev = readJsonBufferSafe(devBuf, null);
+  const fallbackName = rawDev?.deviceName || ctx.meta?.deviceName || ctx.meta?.hostname || '';
+  const nextConfig = mergeRemoteConfigDraft(rawCfg, patch, fallbackName);
+  nextConfig.updatedAt = Date.now();
+
+  const wroteCfg = await writeRemoteFile(
+    vscodeApi,
+    ctx.authority,
+    ctx.configPath,
+    JSON.stringify(nextConfig, null, 2) + '\n',
+    ctx.baseUri
+  );
+  if (!wroteCfg) {
+    return { ok: false, error: `Failed to write ${ctx.configPath}` };
+  }
+
+  if (nextConfig.deviceName && nextConfig.deviceName !== fallbackName) {
+    await renameRemoteDevice(vscodeApi, localDataDir, ctx.cleanId, nextConfig.deviceName, options).catch(() => false);
+  } else if (rawDev && !rawDev.deviceName && nextConfig.deviceName) {
+    rawDev.deviceName = nextConfig.deviceName;
+    await writeRemoteFile(
+      vscodeApi,
+      ctx.authority,
+      ctx.devicePath,
+      JSON.stringify(rawDev, null, 2) + '\n',
+      ctx.baseUri
+    ).catch(() => false);
+  }
+
+  return {
+    ok: true,
+    deviceId: ctx.cleanId,
+    remoteHome: ctx.remoteHome,
+    configPath: ctx.configPath,
+    settings: sanitizeRemoteConfig(nextConfig, nextConfig.deviceName),
+  };
+}
+
+async function testRemoteDeviceFolder(vscodeApi, localDataDir, deviceId, rawDir = '') {
+  const ctx = resolveRemoteDeviceContext(vscodeApi, localDataDir, deviceId);
+  if (!ctx) {
+    return { ok: false, error: 'Active remote device not found' };
+  }
+  const fsApi = vscodeApi?.workspace?.fs;
+  if (!fsApi) {
+    return { ok: false, error: 'Remote filesystem API unavailable' };
+  }
+
+  let dir = String(rawDir || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (dir === '~') dir = ctx.remoteHome;
+  else if (dir.startsWith('~/')) dir = `${ctx.remoteHome}/${dir.slice(2)}`;
+  if (!dir) {
+    return { ok: false, error: 'Sync folder path is empty' };
+  }
+  if (!dir.startsWith('/')) {
+    return { ok: false, syncDir: dir, error: 'Remote sync folder must be an absolute POSIX path (e.g. /home/user/Sync)' };
+  }
+
+  const devicesDir = `${dir}/devices`;
+  const devicesUri = makeRemoteUri(vscodeApi, ctx.authority, devicesDir, ctx.baseUri);
+  const probeUri = makeRemoteUri(vscodeApi, ctx.authority, `${devicesDir}/.probe-${process.pid}-${Date.now()}.tmp`, ctx.baseUri);
+  try {
+    if (fsApi.createDirectory) {
+      await fsApi.createDirectory(devicesUri);
+    }
+    await fsApi.writeFile(probeUri, Buffer.from('ok', 'utf8'));
+    if (fsApi.delete) {
+      await fsApi.delete(probeUri, { useTrash: false }).catch(() => {});
+    }
+    const entries = await fsApi.readDirectory(devicesUri);
+    const deviceFiles = [];
+    const conflictFiles = [];
+    for (const [name, ftype] of entries || []) {
+      if (!isFileType(ftype)) continue;
+      if (name.startsWith('.') || name.endsWith('.tmp')) continue;
+      if (name.toLowerCase().includes('sync-conflict')) {
+        conflictFiles.push(name);
+      } else if (name.endsWith('.json')) {
+        deviceFiles.push(name);
+      }
+    }
+    deviceFiles.sort();
+    return { ok: true, syncDir: dir, deviceFiles, conflictFiles };
+  } catch (err) {
+    return { ok: false, syncDir: dir, error: err?.message || String(err) };
+  }
+}
+
+function getRemotePickDefaultUri(vscodeApi, localDataDir, deviceId, initialDir = '') {
+  const ctx = resolveRemoteDeviceContext(vscodeApi, localDataDir, deviceId);
+  if (!ctx) return undefined;
+  let dir = String(initialDir || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (dir === '~') dir = ctx.remoteHome;
+  else if (dir.startsWith('~/')) dir = `${ctx.remoteHome}/${dir.slice(2)}`;
+  const targetPath = dir && dir.startsWith('/') ? dir : ctx.remoteHome;
+  return makeRemoteUri(vscodeApi, ctx.authority, targetPath, ctx.baseUri);
 }
 
 function createRemoteMirrorManager({ vscode, localDataDir, onSynced }) {
@@ -655,7 +1161,20 @@ function createRemoteMirrorManager({ vscode, localDataDir, onSynced }) {
       ?.getConfiguration?.('agySyncDashboard')
       ?.get?.('remoteMirror.enabled', true);
     if (enabled === false) {
-      return { active: false, reason: 'disabled' };
+      const target = detectRemoteTarget(vscode);
+      const disabledRes = {
+        active: false,
+        isRemote: Boolean(target),
+        reason: 'disabled',
+        remoteName: target?.remoteName || '',
+        hostAlias: target?.hostAlias || '',
+      };
+      lastRunAt = Date.now();
+      lastResult = disabledRes;
+      if (disabledRes.isRemote && typeof onSynced === 'function') {
+        await onSynced(disabledRes).catch(() => {});
+      }
+      return disabledRes;
     }
     const configuredRemoteHome = String(
       vscode?.workspace?.getConfiguration?.('agySyncDashboard')?.get?.('remoteHome', '') || ''
@@ -673,12 +1192,25 @@ function createRemoteMirrorManager({ vscode, localDataDir, onSynced }) {
         .then(async (res) => {
           lastRunAt = Date.now();
           lastResult = res;
-          if (res?.active && typeof onSynced === 'function') {
+          if ((res?.active || res?.isRemote) && typeof onSynced === 'function') {
             await onSynced(res).catch(() => {});
           }
           return res;
         })
-        .catch((err) => ({ active: false, error: err?.message || String(err) }))
+        .catch(async (err) => {
+          const errRes = {
+            active: false,
+            isRemote: Boolean(vscode?.env?.remoteName),
+            remoteName: String(vscode?.env?.remoteName || ''),
+            error: err?.message || String(err),
+          };
+          lastRunAt = Date.now();
+          lastResult = errRes;
+          if (errRes.isRemote && typeof onSynced === 'function') {
+            await onSynced(errRes).catch(() => {});
+          }
+          return errRes;
+        })
         .finally(() => {
           inFlight = null;
         });
@@ -699,18 +1231,31 @@ function createRemoteMirrorManager({ vscode, localDataDir, onSynced }) {
     syncIfNeeded: (opts = {}) => runSync({ ...opts, force: false }),
     renameDevice: (deviceId, newDeviceName) =>
       renameRemoteDevice(vscode, localDataDir, deviceId, newDeviceName, { cachedIdentities }),
+    getRemoteSettings: (deviceId) => getRemoteDeviceSettings(vscode, localDataDir, deviceId),
+    updateRemoteSettings: (deviceId, patch) =>
+      updateRemoteDeviceSettings(vscode, localDataDir, deviceId, patch, { cachedIdentities }),
+    testRemoteFolder: (deviceId, syncDir) => testRemoteDeviceFolder(vscode, localDataDir, deviceId, syncDir),
+    buildRemoteWebDavDraft: (deviceId, patch) => buildRemoteWebDavDraft(vscode, localDataDir, deviceId, patch),
+    getRemotePickDefaultUri: (deviceId, initialDir) =>
+      getRemotePickDefaultUri(vscode, localDataDir, deviceId, initialDir),
     getLastResult: () => lastResult,
   };
 }
 
 module.exports = {
+  buildRemoteWebDavDraft,
   createRemoteMirrorManager,
   detectRemoteTarget,
   extractHomeFromUriPath,
+  getRemoteDeviceSettings,
+  getRemotePickDefaultUri,
   parseHostInfoFromAuthority,
   parseSshConfigUser,
+  readLocalSshUser,
   renameRemoteDevice,
   resolveRemoteHome,
   resolveRemoteIdentity,
   syncRemoteMirrorOnce,
+  testRemoteDeviceFolder,
+  updateRemoteDeviceSettings,
 };
