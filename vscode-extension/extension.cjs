@@ -349,7 +349,7 @@ async function activate(context) {
   }
 
   let remoteMirror = null;
-  if (!remoteHost && backend && String(vscode.env.remoteName || '').trim()) {
+  if (!remoteHost && backend) {
     const localDataDir =
       backend.pluginDataDir ||
       path.join(os.homedir(), '.gemini', 'antigravity', 'sidecar_data', 'agy-sync-dashboard', 'dashboard', 'data');
@@ -357,11 +357,22 @@ async function activate(context) {
       vscode,
       localDataDir,
       onSynced: async (res) => {
-        if (!res?.active) return;
+        if (!res?.active && !res?.isRemote) return;
         await backend.handleApi(
           '/api/remote-mirror/notify',
           'POST',
           JSON.stringify({
+            active: Boolean(res.active),
+            isRemote: Boolean(res.isRemote),
+            reason: res.reason || '',
+            error: res.error || '',
+            remoteName: res.remoteName || '',
+            authority: res.authority || '',
+            hostAlias: res.hostAlias || '',
+            remoteHome: res.remoteHome || '',
+            triedHomes: Array.isArray(res.triedHomes) ? res.triedHomes : [],
+            hasConversationsDir: Boolean(res.hasConversationsDir),
+            dbCount: Number(res.dbCount || 0),
             deviceId: res.deviceId || '',
             changed: Boolean(res.changed),
           })
@@ -432,6 +443,136 @@ async function activate(context) {
             status: 200,
             ok: true,
             bodyText: JSON.stringify(respBody),
+          });
+          return;
+        }
+
+        if (parsed.pathname === '/api/remote/settings/pick-folder' && upperMethod === 'POST') {
+          let payload = {};
+          try {
+            payload = JSON.parse(body || '{}') || {};
+          } catch {}
+          const deviceId = String(payload?.deviceId || remoteMirror?.getLastResult()?.deviceId || '').trim();
+          const defaultUri =
+            remoteMirror && deviceId
+              ? remoteMirror.getRemotePickDefaultUri(deviceId, payload?.initialDir || '')
+              : undefined;
+          const picked = await vscode.window.showOpenDialog({
+            canSelectFiles: false,
+            canSelectFolders: true,
+            canSelectMany: false,
+            defaultUri,
+          });
+          const pickedUri = picked && picked.length > 0 ? picked[0] : null;
+          const pickedPath = pickedUri ? pickedUri.path || pickedUri.fsPath || '' : '';
+          void webview.postMessage({
+            type: 'agy-api-res',
+            id,
+            status: 200,
+            ok: true,
+            bodyText: JSON.stringify(
+              pickedUri ? { cancelled: false, path: pickedPath } : { cancelled: true, path: '' }
+            ),
+          });
+          return;
+        }
+
+        if (parsed.pathname === '/api/remote/settings' && upperMethod === 'GET') {
+          const deviceId = String(
+            parsed.searchParams.get('deviceId') || remoteMirror?.getLastResult()?.deviceId || ''
+          ).trim();
+          const result =
+            remoteMirror && deviceId
+              ? await remoteMirror.getRemoteSettings(deviceId)
+              : { ok: false, error: 'Active remote device not found' };
+          void webview.postMessage({
+            type: 'agy-api-res',
+            id,
+            status: result.ok ? 200 : 400,
+            ok: Boolean(result.ok),
+            bodyText: JSON.stringify(result),
+          });
+          return;
+        }
+
+        if (parsed.pathname === '/api/remote/settings' && upperMethod === 'POST') {
+          let payload = {};
+          try {
+            payload = JSON.parse(body || '{}') || {};
+          } catch {}
+          const deviceId = String(payload?.deviceId || remoteMirror?.getLastResult()?.deviceId || '').trim();
+          const result =
+            remoteMirror && deviceId
+              ? await remoteMirror.updateRemoteSettings(deviceId, payload)
+              : { ok: false, error: 'Active remote device not found' };
+          if (result.ok) {
+            await backend.handleApi(
+              '/api/remote-mirror/notify',
+              'POST',
+              JSON.stringify({ deviceId, changed: true, forceSync: false })
+            ).catch(() => {});
+          }
+          void webview.postMessage({
+            type: 'agy-api-res',
+            id,
+            status: result.ok ? 200 : 400,
+            ok: Boolean(result.ok),
+            bodyText: JSON.stringify(result),
+          });
+          return;
+        }
+
+        if (parsed.pathname === '/api/remote/settings/test' && upperMethod === 'POST') {
+          let payload = {};
+          try {
+            payload = JSON.parse(body || '{}') || {};
+          } catch {}
+          const deviceId = String(payload?.deviceId || remoteMirror?.getLastResult()?.deviceId || '').trim();
+          const target = String(payload?.target || payload?.syncMode || 'folder');
+          const out = { ok: true, target, folder: null, webdav: null };
+
+          if (!remoteMirror || !deviceId) {
+            void webview.postMessage({
+              type: 'agy-api-res',
+              id,
+              status: 400,
+              ok: false,
+              bodyText: JSON.stringify({ ok: false, error: 'Active remote device not found' }),
+            });
+            return;
+          }
+
+          if (target === 'folder' || target === 'both') {
+            out.folder = await remoteMirror.testRemoteFolder(deviceId, payload?.syncDir || '');
+            if (!out.folder.ok) out.ok = false;
+          }
+
+          if (target === 'webdav' || target === 'both') {
+            const draft = await remoteMirror.buildRemoteWebDavDraft(deviceId, payload);
+            const davPayload = draft?.webdav
+              ? {
+                  url: draft.webdav.url,
+                  remotePath: draft.webdav.remotePath,
+                  username: draft.webdav.username,
+                  ...(draft.webdav.password ? { password: draft.webdav.password } : { clearPassword: true }),
+                }
+              : payload?.webdav || {};
+            const testRes = await backend.handleApi(
+              '/api/settings/test',
+              'POST',
+              JSON.stringify({ target: 'webdav', webdav: davPayload })
+            );
+            const parsedTest = testRes.bodyText ? JSON.parse(testRes.bodyText) : {};
+            out.webdav = parsedTest?.webdav || { ok: false, error: parsedTest?.error || 'WebDAV test failed' };
+            if (!out.webdav.ok) out.ok = false;
+          }
+
+          void webview.postMessage({
+            type: 'agy-api-res',
+            id,
+            status: 200,
+            ok: true,
+            bodyText: JSON.stringify(out),
           });
           return;
         }
@@ -535,12 +676,13 @@ async function activate(context) {
           ) {
             const timeoutMs = parsed.pathname === '/api/sync' ? 5000 : 2500;
             const mirrorRes = await remoteMirror.syncNow({ timeoutMs }).catch(() => null);
-            if (parsed.pathname === '/api/sync' && mirrorRes?.deviceId) {
+            const resolvedRemoteId = mirrorRes?.deviceId || remoteMirror.getLastResult()?.deviceId || '';
+            if (parsed.pathname === '/api/sync' && resolvedRemoteId) {
               try {
                 const parsedBody = body && body.trim() ? JSON.parse(body) : {};
-                apiBody = JSON.stringify({ ...parsedBody, activeRemoteDeviceId: mirrorRes.deviceId });
+                apiBody = JSON.stringify({ ...parsedBody, activeRemoteDeviceId: resolvedRemoteId });
               } catch {
-                apiBody = JSON.stringify({ activeRemoteDeviceId: mirrorRes.deviceId });
+                apiBody = JSON.stringify({ activeRemoteDeviceId: resolvedRemoteId });
               }
             }
           } else if (
@@ -721,6 +863,21 @@ async function activate(context) {
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       if (remoteMirror) {
+        void remoteMirror.syncNow({ timeoutMs: 5000 }).catch(() => {});
+      }
+    }),
+    vscode.window.onDidChangeActiveTextEditor((editor) => {
+      if (remoteMirror && editor?.document?.uri?.scheme === 'vscode-remote' && !remoteMirror.getLastResult()?.active) {
+        void remoteMirror.syncNow({ timeoutMs: 5000 }).catch(() => {});
+      }
+    }),
+    vscode.workspace.onDidOpenTextDocument((doc) => {
+      if (remoteMirror && doc?.uri?.scheme === 'vscode-remote' && !remoteMirror.getLastResult()?.active) {
+        void remoteMirror.syncIfNeeded({ timeoutMs: 5000 }).catch(() => {});
+      }
+    }),
+    vscode.window.onDidOpenTerminal(() => {
+      if (remoteMirror && remoteMirror.getLastResult()?.reason === 'authority-missing') {
         void remoteMirror.syncNow({ timeoutMs: 5000 }).catch(() => {});
       }
     }),

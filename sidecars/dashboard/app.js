@@ -123,10 +123,49 @@
       labelSyncDir: '同步文件夹路径 (Syncthing / 网盘)',
       labelDeviceName: '本机显示名称',
       remoteSectionTitle: 'SSH 远程设备',
+      remotePageTitle: '远程设备同步配置',
+      remoteHowTitle: '远程设备如何同步',
+      remoteHowDesc:
+        '① SSH 在线时自动镜像：插件已通过 SSH 把远端对话镜像到本机，并借由“本机设备”的同步目录 / WebDAV 自动发布。\n② 断开 SSH 后独立同步（可选）：在下方直接编辑远端 config.json，配合远端后台定时任务（systemd / cron），即可脱离本机独立上传快照。',
+      remoteLabelSyncMode: '远端同步方式',
+      remoteModeLocal: '仅随 SSH 镜像',
+      remoteFolderTitle: '远端同步目录 (远程主机 Linux 路径)',
+      remoteSyncDirPlaceholder: '/home/user/Sync/agy-sync-dashboard',
+      remoteWebdavTitle: '远端 WebDAV 云同步',
+      remotePrefsTitle: '远程设备与采集设置',
+      remoteLabelInterval: '独立采集周期 (秒)',
+      remoteSaveBtn: '保存远端配置',
+      remoteSavedMsg: '已写入远端 config.json',
+      remoteCollectorTitle: '断开 SSH 后的独立后台同步',
+      remoteCollectorInstalled: '已安装定时采集',
+      remoteCollectorMissing: '未检测到定时任务',
+      remoteCollectorHintInstalled: '检测到远端 systemd 定时采集任务，保存上方配置后将在下次周期自动生效。',
+      remoteCollectorHintMissing: '当前仅在 SSH 连接期间随本机镜像同步；若需断开 SSH 后继续同步，可在远端仓库目录执行以下命令安装后台定时采集：',
+      copyCmdBtn: '复制命令',
+      copiedCmdBtn: '已复制',
+      diagRemoteConfig: '远端配置文件',
       remoteConnectedBadge: '已连接',
+      remoteUnmirroredBadge: '未镜像',
       labelRemoteDeviceName: '远程设备显示名称',
       settingsLocalTag: '本机',
       settingsRemoteTag: '远程',
+      remoteStatusDesc: (st) => {
+        const host = st?.hostAlias || st?.remoteName || 'SSH';
+        if (st?.reason === 'remote-agy-dir-not-found') {
+          return `已连接 ${host}（主目录: ${st.remoteHome || '--'}），但远端尚无 ~/.gemini/antigravity 对话数据。下方“多设备同步配置”始终对应本机客户端；如需采集远端独立 Agent，请设置 agySyncDashboard.remoteHome 或在远端运行 scripts/install-remote-collector.sh。`;
+        }
+        if (st?.reason === 'remote-home-not-found') {
+          const tried = st.triedHomes?.length ? `（已探测: ${st.triedHomes.slice(0, 4).join(', ')}）` : '';
+          return `已连接 ${host}，但未能自动定位含 ~/.gemini/antigravity 的远程主目录${tried}。下方配置仍为本机客户端；可在设置中填写 agySyncDashboard.remoteHome 指定远程主目录。`;
+        }
+        if (st?.reason === 'authority-missing') {
+          return `已连接 ${host}，但当前窗口尚未打开任何远程文件夹或文件，无法自动读取远程目录。下方配置为本机客户端。`;
+        }
+        if (st?.reason === 'disabled') {
+          return `已连接 ${host}，当前已关闭 agySyncDashboard.remoteMirror.enabled。下方配置为本机客户端。`;
+        }
+        return `已连接 ${host}，远程镜像暂未激活（${st?.error || st?.reason || 'unknown'}）。下方配置为本机客户端。`;
+      },
       labelInterval: '自动刷新周期 (秒)',
       labelLang: '界面语言',
       saveBtn: '保存并立即同步',
@@ -143,6 +182,7 @@
       diagRemoteDevice: 'SSH 远程设备',
       diagRemoteHome: '远程 Agent 目录',
       diagRemoteSync: '远程最近镜像',
+      diagRemoteStatus: 'SSH 镜像状态',
       diagLastSync: '最近同步',
       diagVersion: '当前版本',
       diagSyncError: '同步错误',
@@ -305,10 +345,49 @@
       labelSyncDir: 'Sync Folder Path (Syncthing / Cloud Drive)',
       labelDeviceName: 'This Device Display Name',
       remoteSectionTitle: 'SSH Remote Device',
+      remotePageTitle: 'Remote Device Sync Settings',
+      remoteHowTitle: 'How Remote Sync Works',
+      remoteHowDesc:
+        '1) Auto SSH Mirror (active now): while SSH is connected, this extension mirrors remote conversations and publishes them via your Local Device sync folder / WebDAV.\n2) Standalone Sync (optional): edit the remote host config.json below and install the background collector timer so it continues syncing even when SSH is closed.',
+      remoteLabelSyncMode: 'Remote Sync Mode',
+      remoteModeLocal: 'SSH Mirror Only',
+      remoteFolderTitle: 'Remote Sync Folder (Linux POSIX Path)',
+      remoteSyncDirPlaceholder: '/home/user/Sync/agy-sync-dashboard',
+      remoteWebdavTitle: 'Remote WebDAV Cloud Sync',
+      remotePrefsTitle: 'Remote Device & Collector Settings',
+      remoteLabelInterval: 'Collector Interval (s)',
+      remoteSaveBtn: 'Save Remote Config',
+      remoteSavedMsg: 'Saved to remote config.json',
+      remoteCollectorTitle: 'Standalone Sync When SSH Disconnected',
+      remoteCollectorInstalled: 'Timer Installed',
+      remoteCollectorMissing: 'No Timer Detected',
+      remoteCollectorHintInstalled: 'Systemd user timer detected on remote host. Saved changes above will apply on the next collector run.',
+      remoteCollectorHintMissing: 'Currently syncing only while SSH is open. To sync independently without SSH, run this once inside the repo on the remote host:',
+      copyCmdBtn: 'Copy',
+      copiedCmdBtn: 'Copied',
+      diagRemoteConfig: 'Remote config file',
       remoteConnectedBadge: 'Connected',
+      remoteUnmirroredBadge: 'Not Mirrored',
       labelRemoteDeviceName: 'Remote Device Display Name',
       settingsLocalTag: 'Local',
       settingsRemoteTag: 'Remote',
+      remoteStatusDesc: (st) => {
+        const host = st?.hostAlias || st?.remoteName || 'SSH';
+        if (st?.reason === 'remote-agy-dir-not-found') {
+          return `Connected to ${host} (home: ${st.remoteHome || '--'}), but ~/.gemini/antigravity was not found on the remote host. Settings below always belong to this local UI host; set agySyncDashboard.remoteHome or run scripts/install-remote-collector.sh if the remote runs headless agents.`;
+        }
+        if (st?.reason === 'remote-home-not-found') {
+          const tried = st.triedHomes?.length ? ` (tried: ${st.triedHomes.slice(0, 4).join(', ')})` : '';
+          return `Connected to ${host}, but could not locate a remote home with ~/.gemini/antigravity${tried}. Settings below belong to this local UI host; set agySyncDashboard.remoteHome to specify it.`;
+        }
+        if (st?.reason === 'authority-missing') {
+          return `Connected to ${host}, but no remote folder or file is open yet to resolve the remote filesystem authority. Settings below belong to this local UI host.`;
+        }
+        if (st?.reason === 'disabled') {
+          return `Connected to ${host}; agySyncDashboard.remoteMirror.enabled is disabled. Settings below belong to this local UI host.`;
+        }
+        return `Connected to ${host}; remote mirror inactive (${st?.error || st?.reason || 'unknown'}). Settings below belong to this local UI host.`;
+      },
       labelInterval: 'Refresh Interval (s)',
       labelLang: 'Language',
       saveBtn: 'Save & Sync Now',
@@ -325,6 +404,7 @@
       diagRemoteDevice: 'SSH remote device',
       diagRemoteHome: 'Remote agent path',
       diagRemoteSync: 'Remote last mirror',
+      diagRemoteStatus: 'SSH mirror status',
       diagLastSync: 'Last sync',
       diagVersion: 'Version',
       diagSyncError: 'Sync error',
@@ -487,10 +567,49 @@
       labelSyncDir: '同期フォルダパス (Syncthing / クラウド)',
       labelDeviceName: 'この端末の表示名',
       remoteSectionTitle: 'SSH リモートデバイス',
+      remotePageTitle: 'リモートデバイス同期設定',
+      remoteHowTitle: 'リモート同期の仕組み',
+      remoteHowDesc:
+        '① SSH 接続中の自動ミラー: SSH 接続中は自動で会話をミラーし、ローカル端末の同期先経由で公開します。\n② SSH 切断後の単独同期（任意）: 下でリモート側の config.json を保存し、定期コレクタを導入すると SSH 切断後も単独で同期できます。',
+      remoteLabelSyncMode: 'リモート同期方式',
+      remoteModeLocal: 'SSH ミラーのみ',
+      remoteFolderTitle: 'リモート同期フォルダ (Linux パス)',
+      remoteSyncDirPlaceholder: '/home/user/Sync/agy-sync-dashboard',
+      remoteWebdavTitle: 'リモート WebDAV 同期',
+      remotePrefsTitle: 'リモート端末・コレクタ設定',
+      remoteLabelInterval: '収集間隔 (秒)',
+      remoteSaveBtn: 'リモート設定を保存',
+      remoteSavedMsg: 'リモート config.json に保存しました',
+      remoteCollectorTitle: 'SSH 切断後のバックグラウンド同期',
+      remoteCollectorInstalled: 'タイマー導入済み',
+      remoteCollectorMissing: 'タイマー未検出',
+      remoteCollectorHintInstalled: 'リモート側で systemd タイマーを検出しました。保存した設定は次回実行時に反映されます。',
+      remoteCollectorHintMissing: '現在は SSH 接続中のみミラーされます。SSH なしでも同期するにはリモート側で以下を実行してください:',
+      copyCmdBtn: 'コピー',
+      copiedCmdBtn: 'コピー済み',
+      diagRemoteConfig: 'リモート設定ファイル',
       remoteConnectedBadge: '接続済み',
+      remoteUnmirroredBadge: '未ミラー',
       labelRemoteDeviceName: 'リモートデバイスの表示名',
       settingsLocalTag: 'ローカル',
       settingsRemoteTag: 'リモート',
+      remoteStatusDesc: (st) => {
+        const host = st?.hostAlias || st?.remoteName || 'SSH';
+        if (st?.reason === 'remote-agy-dir-not-found') {
+          return `${host} に接続済み（ホーム: ${st.remoteHome || '--'}）ですが、リモート側に ~/.gemini/antigravity が見つかりません。下の設定はローカル端末専用です。必要に応じて agySyncDashboard.remoteHome を設定してください。`;
+        }
+        if (st?.reason === 'remote-home-not-found') {
+          const tried = st.triedHomes?.length ? `（試行: ${st.triedHomes.slice(0, 4).join(', ')}）` : '';
+          return `${host} に接続済みですが、~/.gemini/antigravity を含むホームディレクトリを特定できませんでした${tried}。agySyncDashboard.remoteHome で明示指定できます。`;
+        }
+        if (st?.reason === 'authority-missing') {
+          return `${host} に接続済みですが、リモートフォルダまたはファイルが開かれていないためリモートパスを取得できません。下の設定はローカル端末用です。`;
+        }
+        if (st?.reason === 'disabled') {
+          return `${host} に接続済みですが、agySyncDashboard.remoteMirror.enabled が無効です。下の設定はローカル端末用です。`;
+        }
+        return `${host} に接続済みですが、リモートミラーは無効です（${st?.error || st?.reason || 'unknown'}）。`;
+      },
       labelInterval: '自動更新間隔 (秒)',
       labelLang: '表示言語',
       saveBtn: '保存して今すぐ同期',
@@ -507,6 +626,7 @@
       diagRemoteDevice: 'SSH リモートデバイス',
       diagRemoteHome: 'リモート Agent パス',
       diagRemoteSync: 'リモート最終ミラー',
+      diagRemoteStatus: 'SSH ミラー状態',
       diagLastSync: '最終同期',
       diagVersion: 'バージョン',
       diagSyncError: '同期エラー',
@@ -564,9 +684,15 @@
     modelsPeriod: '5h',
     modelsDevice: 'all',
     syncing: false,
+    settingsScope: 'auto',
     settingsDirty: false,
     selectedSyncMode: 'folder',
     clearPassword: false,
+    remoteSettingsDirty: false,
+    selectedRemoteSyncMode: 'local-only',
+    remoteClearPassword: false,
+    remoteSettingsData: null,
+    remoteSettingsDeviceId: '',
     hostThemeHint: null,
     lastThemeSig: '',
     lastRevision: null,
@@ -832,16 +958,43 @@
     }
   }
 
-  function applySyncModeUi(mode) {
-    state.selectedSyncMode = mode || 'local-only';
-    const buttons = document.querySelectorAll('#sync-mode-group .mode-btn');
-    buttons.forEach((btn) => {
-      btn.setAttribute('aria-checked', String(btn.dataset.mode === state.selectedSyncMode));
+  function setModeUi(groupId, folderId, webdavId, stateKey, mode) {
+    const chosen = mode || 'local-only';
+    state[stateKey] = chosen;
+    document.querySelectorAll(`#${groupId} .mode-btn`).forEach((btn) => {
+      btn.setAttribute('aria-checked', String(btn.dataset.mode === chosen));
     });
-    document.getElementById('section-folder').hidden =
-      state.selectedSyncMode !== 'folder' && state.selectedSyncMode !== 'both';
-    document.getElementById('section-webdav').hidden =
-      state.selectedSyncMode !== 'webdav' && state.selectedSyncMode !== 'both';
+    const folderEl = document.getElementById(folderId);
+    const webdavEl = document.getElementById(webdavId);
+    if (folderEl) folderEl.hidden = chosen !== 'folder' && chosen !== 'both';
+    if (webdavEl) webdavEl.hidden = chosen !== 'webdav' && chosen !== 'both';
+  }
+
+  function applySyncModeUi(mode) {
+    setModeUi('sync-mode-group', 'section-folder', 'section-webdav', 'selectedSyncMode', mode);
+  }
+
+  function applyRemoteSyncModeUi(mode) {
+    setModeUi(
+      'remote-sync-mode-group',
+      'remote-section-folder',
+      'remote-section-webdav',
+      'selectedRemoteSyncMode',
+      mode
+    );
+  }
+
+  function applySettingsScope(scope) {
+    const resolved = scope === 'remote' ? 'remote' : 'local';
+    state.settingsScope = resolved;
+    const remoteBtn = document.getElementById('scope-btn-remote');
+    const localBtn = document.getElementById('scope-btn-local');
+    const remotePane = document.getElementById('settings-remote-pane');
+    const localPane = document.getElementById('settings-local-pane');
+    if (remoteBtn) remoteBtn.setAttribute('aria-selected', String(resolved === 'remote'));
+    if (localBtn) localBtn.setAttribute('aria-selected', String(resolved === 'local'));
+    if (remotePane) remotePane.hidden = resolved !== 'remote';
+    if (localPane) localPane.hidden = resolved !== 'local';
   }
 
   function applyStaticLabels() {
@@ -882,15 +1035,43 @@
     document.getElementById('btn-clear-davpass').textContent = dict.clearPassBtn;
     document.getElementById('ui-prefs-section-title').textContent = dict.prefsSectionTitle;
     document.getElementById('ui-label-devicename').textContent = dict.labelDeviceName;
-    const remTitleEl = document.getElementById('ui-remote-section-title');
-    if (remTitleEl) remTitleEl.textContent = dict.remoteSectionTitle;
-    const remStatusEl = document.getElementById('remote-device-status');
-    if (remStatusEl) remStatusEl.textContent = dict.remoteConnectedBadge;
-    const remNameLblEl = document.getElementById('ui-label-remotedevicename');
-    if (remNameLblEl) remNameLblEl.textContent = dict.labelRemoteDeviceName;
     document.getElementById('ui-label-interval').textContent = dict.labelInterval;
     document.getElementById('ui-label-lang').textContent = dict.labelLang;
     document.getElementById('btn-save-settings').textContent = dict.saveBtn;
+
+    const setTxt = (id, text) => {
+      const node = document.getElementById(id);
+      if (node) node.textContent = text;
+    };
+    setTxt('ui-remote-page-title', dict.remotePageTitle);
+    setTxt('ui-remote-how-title', dict.remoteHowTitle);
+    setTxt('remote-how-desc', dict.remoteHowDesc);
+    setTxt('ui-remote-label-syncmode', dict.remoteLabelSyncMode);
+    setTxt('remote-mode-btn-folder', dict.modeFolder);
+    setTxt('remote-mode-btn-webdav', dict.modeWebdav);
+    setTxt('remote-mode-btn-both', dict.modeBoth);
+    setTxt('remote-mode-btn-local', dict.remoteModeLocal);
+    setTxt('ui-remote-folder-title', dict.remoteFolderTitle);
+    const remSyncInput = document.getElementById('input-remote-syncdir');
+    if (remSyncInput) remSyncInput.placeholder = dict.remoteSyncDirPlaceholder;
+    setTxt('btn-remote-pick-folder', dict.pickFolderBtn);
+    setTxt('btn-remote-test-folder', dict.testFolderBtn);
+    setTxt('ui-remote-webdav-title', dict.remoteWebdavTitle);
+    setTxt('btn-remote-test-webdav', dict.testWebdavBtn);
+    setTxt('ui-remote-presets-label', dict.presetsLabel);
+    setTxt('remote-preset-jianguoyun', dict.presetJianguoyun);
+    setTxt('ui-remote-label-davurl', dict.labelDavUrl);
+    setTxt('ui-remote-label-davpath', dict.labelDavPath);
+    setTxt('ui-remote-label-davuser', dict.labelDavUser);
+    setTxt('ui-remote-label-davpass', dict.labelDavPass);
+    setTxt('btn-remote-clear-davpass', dict.clearPassBtn);
+    setTxt('ui-remote-prefs-title', dict.remotePrefsTitle);
+    setTxt('ui-remote-label-devicename', dict.labelRemoteDeviceName);
+    setTxt('ui-remote-label-interval', dict.remoteLabelInterval);
+    setTxt('btn-save-remote-settings', dict.remoteSaveBtn);
+    setTxt('ui-remote-collector-title', dict.remoteCollectorTitle);
+    setTxt('btn-copy-remote-cmd', dict.copyCmdBtn);
+
     const updateTitleEl = document.getElementById('ui-update-section-title');
     if (updateTitleEl) updateTitleEl.textContent = dict.updateSectionTitle;
     const autoUpdateEl = document.getElementById('ui-label-auto-update');
@@ -1978,23 +2159,192 @@
     );
   }
 
+  async function loadRemoteSettings(deviceId, { forceReset = false } = {}) {
+    if (!deviceId) return;
+    try {
+      const res = await requestJson(`/api/remote/settings?deviceId=${encodeURIComponent(deviceId)}`, {
+        method: 'GET',
+      });
+      if (res?.ok) {
+        state.remoteSettingsData = res;
+        state.remoteSettingsDeviceId = deviceId;
+        if (state.dashboard) {
+          renderRemoteSettingsPane(state.dashboard, forceReset);
+        }
+      }
+    } catch {
+      // Ignore transient remote read errors; keep UI responsive
+    }
+  }
+
+  function renderRemoteSettingsPane(data, forceReset) {
+    const dict = t();
+    const remoteDev = data.activeRemoteDevice || null;
+    const remoteStatus = data.remoteMirrorStatus || null;
+    const statusBadge = document.getElementById('remote-page-status');
+    const devIdTag = document.getElementById('remote-page-device-id');
+    const unmirroredBox = document.getElementById('remote-unmirrored-box');
+    const remoteForm = document.getElementById('remote-settings-form');
+    const collectorBox = document.getElementById('remote-collector-box');
+    const diag = document.getElementById('remote-settings-diag');
+
+    if (statusBadge) {
+      statusBadge.className = remoteDev ? 'tag accent' : 'tag';
+      statusBadge.textContent = remoteDev ? dict.remoteConnectedBadge : dict.remoteUnmirroredBadge;
+    }
+    if (devIdTag) {
+      devIdTag.textContent = remoteDev?.deviceId || remoteStatus?.hostAlias || remoteStatus?.remoteName || '--';
+    }
+
+    if (!remoteDev) {
+      if (unmirroredBox) {
+        unmirroredBox.hidden = !remoteStatus?.isRemote;
+        if (remoteStatus?.isRemote) {
+          unmirroredBox.textContent = dict.remoteStatusDesc(remoteStatus);
+        }
+      }
+      if (remoteForm) remoteForm.hidden = true;
+      if (collectorBox) collectorBox.hidden = true;
+    } else {
+      if (unmirroredBox) unmirroredBox.hidden = true;
+      if (remoteForm) remoteForm.hidden = false;
+
+      const remoteCfg =
+        state.remoteSettingsDeviceId === remoteDev.deviceId ? state.remoteSettingsData : null;
+      const rSettings = remoteCfg?.settings || {};
+
+      const passInput = document.getElementById('input-remote-dav-pass');
+      const passHint = document.getElementById('remote-dav-pass-hint');
+      const clearPassBtn = document.getElementById('btn-remote-clear-davpass');
+      const hasSavedPass = Boolean(rSettings.webdav?.hasPassword) && !state.remoteClearPassword;
+      if (passInput) passInput.placeholder = hasSavedPass ? dict.passPlaceholderSaved : dict.passPlaceholderNew;
+      if (clearPassBtn) clearPassBtn.hidden = !hasSavedPass;
+      if (passHint) {
+        if (state.remoteClearPassword) {
+          passHint.hidden = false;
+          passHint.textContent = dict.passClearedMsg;
+        } else if (hasSavedPass) {
+          passHint.hidden = false;
+          passHint.textContent = dict.passSavedHint;
+        } else {
+          passHint.hidden = true;
+        }
+      }
+
+      const activeInRemoteForm =
+        document.activeElement && remoteForm?.contains(document.activeElement);
+      if ((!state.remoteSettingsDirty && !activeInRemoteForm) || forceReset) {
+        applyRemoteSyncModeUi(
+          rSettings.syncMode || (rSettings.syncDir ? 'folder' : 'local-only')
+        );
+        const setVal = (id, v) => {
+          const n = document.getElementById(id);
+          if (n) n.value = v;
+        };
+        setVal('input-remote-syncdir', rSettings.syncDir || '');
+        setVal('input-remote-dav-url', rSettings.webdav?.url || '');
+        setVal('input-remote-dav-path', rSettings.webdav?.remotePath || '/agy-sync-dashboard');
+        setVal('input-remote-dav-user', rSettings.webdav?.username || '');
+        setVal('input-remote-dav-pass', '');
+        setVal('input-remote-devicename', rSettings.deviceName || remoteDev.deviceName || '');
+        setVal(
+          'input-remote-interval',
+          String(Math.max(3, Math.round(Number(rSettings.syncIntervalMs || 600000) / 1000)))
+        );
+      }
+
+      if (collectorBox) {
+        collectorBox.hidden = false;
+        const badge = document.getElementById('remote-collector-badge');
+        const hint = document.getElementById('remote-collector-hint');
+        const cmdInput = document.getElementById('input-remote-collector-cmd');
+        const hasTimer = Boolean(remoteCfg?.hasSystemdTimer);
+        if (badge) {
+          badge.className = hasTimer ? 'tag accent' : 'tag';
+          badge.textContent = hasTimer ? dict.remoteCollectorInstalled : dict.remoteCollectorMissing;
+        }
+        if (hint) {
+          hint.textContent = hasTimer ? dict.remoteCollectorHintInstalled : dict.remoteCollectorHintMissing;
+        }
+        if (cmdInput) {
+          const safeName = (rSettings.deviceName || remoteDev.deviceName || remoteDev.hostname || 'remote').replace(/"/g, '');
+          const mode = state.selectedRemoteSyncMode || 'webdav';
+          cmdInput.value = `./scripts/install-remote-collector.sh --device-name "${safeName}" --sync-mode ${mode === 'local-only' ? 'webdav' : mode}`;
+        }
+      }
+    }
+
+    if (diag) {
+      diag.textContent = '';
+      if (remoteDev) {
+        const metaLine = [
+          remoteDev.deviceId,
+          remoteDev.platform ? `${remoteDev.platform}${remoteDev.arch ? `/${remoteDev.arch}` : ''}` : '',
+          `${remoteDev.conversationCount || 0} ${dict.convs}`,
+          remoteDev.totalTokens > 0 ? fmtTokens(remoteDev.totalTokens) : '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        diag.appendChild(el('div', { text: `${dict.diagRemoteDevice}: ${remoteDev.deviceName} (${metaLine})` }));
+        if (remoteDev.remoteHome) {
+          diag.appendChild(el('div', { text: `${dict.diagRemoteHome}: ${remoteDev.remoteHome}/.gemini/antigravity` }));
+        }
+        if (state.remoteSettingsDeviceId === remoteDev.deviceId && state.remoteSettingsData?.configPath) {
+          diag.appendChild(el('div', { text: `${dict.diagRemoteConfig}: ${state.remoteSettingsData.configPath}` }));
+        }
+        if (remoteDev.syncedAt) {
+          diag.appendChild(el('div', { text: `${dict.diagRemoteSync}: ${fmtRelative(remoteDev.syncedAt)}` }));
+        }
+      } else if (remoteStatus?.isRemote) {
+        const host = remoteStatus.hostAlias || remoteStatus.remoteName || 'SSH';
+        const detail = remoteStatus.remoteHome
+          ? `${remoteStatus.reason || 'inactive'} (${remoteStatus.remoteHome})`
+          : remoteStatus.error || remoteStatus.reason || 'inactive';
+        diag.appendChild(el('div', { text: `${dict.diagRemoteStatus}: ${host} · ${detail}` }));
+      }
+    }
+  }
+
   function renderSettings(data, forceReset) {
     const dict = t();
     const settings = data.settings || {};
     const remoteDev = data.activeRemoteDevice || null;
+    const remoteStatus = data.remoteMirrorStatus || null;
+    const hasRemoteContext = Boolean(remoteDev || remoteStatus?.isRemote);
+
+    const scopeBar = document.getElementById('settings-scope-bar');
+    const remoteDot = document.getElementById('scope-remote-dot');
+    const remoteScopeLbl = document.getElementById('scope-remote-label');
+    const localScopeLbl = document.getElementById('scope-local-label');
+    if (scopeBar) {
+      scopeBar.hidden = !hasRemoteContext;
+      if (hasRemoteContext) {
+        const rName = remoteDev?.deviceName || remoteStatus?.hostAlias || remoteStatus?.remoteName || 'SSH';
+        const lName = settings.deviceName || data.device?.deviceName || data.device?.deviceId || dict.settingsLocalTag;
+        if (remoteScopeLbl) remoteScopeLbl.textContent = `${dict.settingsRemoteTag}: ${rName}`;
+        if (localScopeLbl) localScopeLbl.textContent = `${dict.settingsLocalTag}: ${lName}`;
+        if (remoteDot) {
+          remoteDot.className = `scope-dot ${remoteDev ? 'ok' : 'warn'}`;
+        }
+      }
+    }
+
+    if (!hasRemoteContext) {
+      applySettingsScope('local');
+    } else if (state.settingsScope === 'auto') {
+      applySettingsScope('remote');
+    } else {
+      applySettingsScope(state.settingsScope);
+    }
+
+    if (remoteDev?.deviceId && state.remoteSettingsDeviceId !== remoteDev.deviceId) {
+      void loadRemoteSettings(remoteDev.deviceId, { forceReset: true });
+    }
+    renderRemoteSettingsPane(data, forceReset);
 
     const localDevIdEl = document.getElementById('settings-device-id');
-    const remoteDevIdEl = document.getElementById('settings-remote-device-id');
-    if (remoteDev?.deviceId) {
-      localDevIdEl.textContent = `${dict.settingsLocalTag}: ${data.device?.deviceId || '--'}`;
-      if (remoteDevIdEl) {
-        remoteDevIdEl.hidden = false;
-        remoteDevIdEl.textContent = `${dict.settingsRemoteTag}: ${remoteDev.deviceId}`;
-        remoteDevIdEl.title = `${remoteDev.deviceName} (${remoteDev.deviceId})`;
-      }
-    } else {
+    if (localDevIdEl) {
       localDevIdEl.textContent = data.device?.deviceId || '--';
-      if (remoteDevIdEl) remoteDevIdEl.hidden = true;
     }
 
     const verEl = document.getElementById('settings-version');
@@ -2004,24 +2354,6 @@
         verEl.textContent = `v${data.appVersion}`;
       } else {
         verEl.hidden = true;
-      }
-    }
-
-    const remoteSection = document.getElementById('section-remote-device');
-    const remoteMetaEl = document.getElementById('remote-device-meta');
-    const remoteDevNameInput = document.getElementById('input-remote-devicename');
-    if (remoteSection) {
-      remoteSection.hidden = !remoteDev;
-      if (remoteDev && remoteMetaEl) {
-        const hostParts = [
-          remoteDev.deviceId,
-          remoteDev.platform ? `${remoteDev.platform}${remoteDev.arch ? `/${remoteDev.arch}` : ''}` : '',
-          remoteDev.remoteHome ? `${remoteDev.remoteHome}/.gemini/antigravity` : '',
-          remoteDev.conversationCount ? `${remoteDev.conversationCount} ${dict.convs}` : '',
-          remoteDev.totalTokens > 0 ? fmtTokens(remoteDev.totalTokens) : '',
-          remoteDev.syncedAt ? fmtRelative(remoteDev.syncedAt) : '',
-        ].filter(Boolean);
-        remoteMetaEl.textContent = hostParts.join(' · ');
       }
     }
 
@@ -2065,22 +2397,12 @@
       davUserInput.value = settings.webdav?.username || '';
       davPassInput.value = '';
       devNameInput.value = settings.deviceName || '';
-      if (remoteDevNameInput) remoteDevNameInput.value = remoteDev?.deviceName || '';
       intervalInput.value = String(Math.max(3, Math.round(Number(settings.syncIntervalMs || 30000) / 1000)));
       langSelect.value = settings.language || state.lang;
     }
 
     const diag = document.getElementById('settings-diag');
     diag.textContent = '';
-    if (remoteDev) {
-      diag.appendChild(el('div', { text: `${dict.diagRemoteDevice}: ${remoteDev.deviceName} (${remoteDev.deviceId})` }));
-      if (remoteDev.remoteHome) {
-        diag.appendChild(el('div', { text: `${dict.diagRemoteHome}: ${remoteDev.remoteHome}/.gemini/antigravity` }));
-      }
-      if (remoteDev.syncedAt) {
-        diag.appendChild(el('div', { text: `${dict.diagRemoteSync}: ${fmtRelative(remoteDev.syncedAt)}` }));
-      }
-    }
     if (data.syncStatus?.syncDir) {
       diag.appendChild(el('div', { text: `${dict.diagSyncDir}: ${data.syncStatus.syncDir}` }));
     }
@@ -2238,9 +2560,6 @@
 
   function readDraftSettingsPayload() {
     const passVal = document.getElementById('input-dav-pass').value;
-    const remoteDev = state.dashboard?.activeRemoteDevice;
-    const remoteNameInput = document.getElementById('input-remote-devicename');
-    const remoteDeviceName = remoteNameInput ? remoteNameInput.value.trim() : '';
     return {
       syncMode: state.selectedSyncMode,
       syncDir: document.getElementById('input-syncdir').value.trim(),
@@ -2252,20 +2571,49 @@
         ...(state.clearPassword && !passVal ? { clearPassword: true } : {}),
       },
       deviceName: document.getElementById('input-devicename').value.trim(),
-      ...(remoteDev?.deviceId && remoteDeviceName
-        ? { remoteDeviceId: remoteDev.deviceId, remoteDeviceName }
-        : {}),
       syncIntervalMs:
         Math.min(86400, Math.max(3, Math.round(Number(document.getElementById('input-interval').value) || 30))) * 1000,
       language: document.getElementById('input-lang').value,
     };
   }
 
-  function showTestBox(ok, message) {
-    const box = document.getElementById('test-result-box');
+  function readDraftRemoteSettingsPayload() {
+    const passVal = document.getElementById('input-remote-dav-pass')?.value || '';
+    const deviceId = state.dashboard?.activeRemoteDevice?.deviceId || state.remoteSettingsDeviceId || '';
+    return {
+      deviceId,
+      syncMode: state.selectedRemoteSyncMode,
+      syncDir: (document.getElementById('input-remote-syncdir')?.value || '').trim(),
+      webdav: {
+        url: (document.getElementById('input-remote-dav-url')?.value || '').trim(),
+        remotePath: (document.getElementById('input-remote-dav-path')?.value || '').trim() || '/agy-sync-dashboard',
+        username: (document.getElementById('input-remote-dav-user')?.value || '').trim(),
+        ...(passVal ? { password: passVal } : {}),
+        ...(state.remoteClearPassword && !passVal ? { clearPassword: true } : {}),
+      },
+      deviceName: (document.getElementById('input-remote-devicename')?.value || '').trim(),
+      syncIntervalMs:
+        Math.min(
+          86400,
+          Math.max(3, Math.round(Number(document.getElementById('input-remote-interval')?.value) || 600))
+        ) * 1000,
+    };
+  }
+
+  function showTestBoxIn(boxId, ok, message) {
+    const box = document.getElementById(boxId);
+    if (!box) return;
     box.hidden = false;
     box.className = `test-box ${ok ? 'ok' : 'err'}`;
     box.textContent = message;
+  }
+
+  function showTestBox(ok, message) {
+    showTestBoxIn('test-result-box', ok, message);
+  }
+
+  function showRemoteTestBox(ok, message) {
+    showTestBoxIn('remote-test-result-box', ok, message);
   }
 
   function safeExternalUrl(url) {
@@ -2653,6 +3001,174 @@
       } finally {
         saveBtn.disabled = false;
         saveBtn.textContent = t().saveBtn;
+      }
+    });
+
+    document.getElementById('scope-btn-remote')?.addEventListener('click', () => {
+      applySettingsScope('remote');
+    });
+    document.getElementById('scope-btn-local')?.addEventListener('click', () => {
+      applySettingsScope('local');
+    });
+
+    const remoteForm = document.getElementById('remote-settings-form');
+    if (remoteForm) {
+      remoteForm.addEventListener('input', () => {
+        state.remoteSettingsDirty = true;
+      });
+      remoteForm.addEventListener('change', () => {
+        state.remoteSettingsDirty = true;
+      });
+
+      document.querySelectorAll('#remote-sync-mode-group .mode-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.remoteSettingsDirty = true;
+          const tBox = document.getElementById('remote-test-result-box');
+          if (tBox) tBox.hidden = true;
+          applyRemoteSyncModeUi(btn.dataset.mode);
+          if (state.dashboard) renderRemoteSettingsPane(state.dashboard, false);
+        });
+      });
+
+      document.querySelectorAll('[data-remote-dav-url]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.remoteSettingsDirty = true;
+          const urlEl = document.getElementById('input-remote-dav-url');
+          if (urlEl) {
+            urlEl.value = btn.dataset.remoteDavUrl || '';
+            const pathEl = document.getElementById('input-remote-dav-path');
+            if (pathEl && !pathEl.value.trim()) pathEl.value = '/agy-sync-dashboard';
+            urlEl.focus();
+          }
+        });
+      });
+
+      document.getElementById('btn-remote-clear-davpass')?.addEventListener('click', () => {
+        state.remoteSettingsDirty = true;
+        state.remoteClearPassword = true;
+        const passEl = document.getElementById('input-remote-dav-pass');
+        if (passEl) passEl.value = '';
+        if (state.dashboard) renderRemoteSettingsPane(state.dashboard, false);
+      });
+
+      document.getElementById('btn-remote-pick-folder')?.addEventListener('click', async () => {
+        const btn = document.getElementById('btn-remote-pick-folder');
+        btn.disabled = true;
+        btn.textContent = t().pickingBtn;
+        try {
+          const res = await requestJson('/api/remote/settings/pick-folder', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              deviceId: state.dashboard?.activeRemoteDevice?.deviceId || state.remoteSettingsDeviceId || '',
+              initialDir: (document.getElementById('input-remote-syncdir')?.value || '').trim(),
+            }),
+          });
+          if (!res?.cancelled && res?.path) {
+            const input = document.getElementById('input-remote-syncdir');
+            if (input) input.value = res.path;
+            state.remoteSettingsDirty = true;
+          }
+        } catch (err) {
+          showRemoteTestBox(false, err?.message || 'Error');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = t().pickFolderBtn;
+        }
+      });
+
+      const runRemoteTest = async (target, btnEl, defaultText) => {
+        btnEl.disabled = true;
+        btnEl.textContent = t().testingBtn;
+        try {
+          const res = await requestJson('/api/remote/settings/test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...readDraftRemoteSettingsPayload(), target }),
+          });
+          if (target === 'folder') {
+            if (res?.folder?.ok) {
+              showRemoteTestBox(true, t().testFolderOk(res.folder.deviceFiles || []));
+            } else {
+              showRemoteTestBox(false, t().testFail(res?.folder?.error || 'Unknown error'));
+            }
+          } else {
+            if (res?.webdav?.ok) {
+              showRemoteTestBox(
+                true,
+                t().testWebdavOk(
+                  res.webdav.latencyMs || 0,
+                  res.webdav.deviceFiles || [],
+                  res.webdav.remoteDirUrl || ''
+                )
+              );
+            } else {
+              showRemoteTestBox(false, t().testFail(res?.webdav?.error || 'Unknown error'));
+            }
+          }
+        } catch (err) {
+          showRemoteTestBox(false, t().testFail(err?.message || 'Error'));
+        } finally {
+          btnEl.disabled = false;
+          btnEl.textContent = defaultText;
+        }
+      };
+
+      document.getElementById('btn-remote-test-folder')?.addEventListener('click', (e) => {
+        void runRemoteTest('folder', e.currentTarget, t().testFolderBtn);
+      });
+      document.getElementById('btn-remote-test-webdav')?.addEventListener('click', (e) => {
+        void runRemoteTest('webdav', e.currentTarget, t().testWebdavBtn);
+      });
+
+      remoteForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const saveBtn = document.getElementById('btn-save-remote-settings');
+        const feedback = document.getElementById('remote-settings-feedback');
+        const payload = readDraftRemoteSettingsPayload();
+        saveBtn.disabled = true;
+        saveBtn.textContent = t().savingBtn;
+        feedback.textContent = '';
+
+        try {
+          const res = await requestJson('/api/remote/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          state.remoteSettingsDirty = false;
+          state.remoteClearPassword = false;
+          if (res?.ok) {
+            state.remoteSettingsData = res;
+            state.remoteSettingsDeviceId = res.deviceId || payload.deviceId;
+          }
+          await loadDashboard({ force: true });
+          if (state.dashboard) renderRemoteSettingsPane(state.dashboard, true);
+          feedback.textContent = t().remoteSavedMsg;
+          setTimeout(() => {
+            feedback.textContent = '';
+          }, 3000);
+        } catch (err) {
+          feedback.textContent = err?.message || 'Error';
+        } finally {
+          saveBtn.disabled = false;
+          saveBtn.textContent = t().remoteSaveBtn;
+        }
+      });
+    }
+
+    document.getElementById('btn-copy-remote-cmd')?.addEventListener('click', async () => {
+      const cmd = document.getElementById('input-remote-collector-cmd')?.value || '';
+      const btn = document.getElementById('btn-copy-remote-cmd');
+      if (!cmd || !btn) return;
+      try {
+        await navigator.clipboard?.writeText(cmd);
+        btn.textContent = t().copiedCmdBtn;
+        setTimeout(() => {
+          btn.textContent = t().copyCmdBtn;
+        }, 2000);
+      } catch {
+        document.getElementById('input-remote-collector-cmd')?.select();
       }
     });
   }

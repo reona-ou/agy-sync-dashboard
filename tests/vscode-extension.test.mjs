@@ -461,3 +461,221 @@ test('remote-mirror incrementally mirrors Remote-SSH SQLite DBs via vscode.works
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('remote-mirror resolves SSH Include, /etc/passwd custom homes, and reports remote-agy-dir-not-found diagnostics', async () => {
+  const { readLocalSshUser, syncRemoteMirrorOnce } = require('../vscode-extension/remote-mirror.cjs');
+  const { createDashboardService } = await import('../sidecars/dashboard/main.mjs');
+
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-remote-diag-'));
+  const fakeLocalHome = path.join(tmpRoot, 'local-home');
+  const sshDir = path.join(fakeLocalHome, '.ssh');
+  const sshConfDir = path.join(sshDir, 'conf.d');
+  const remoteDiskRoot = path.join(tmpRoot, 'remote-fs');
+  const localDataDir = path.join(tmpRoot, 'local-data');
+
+  await fs.mkdir(sshConfDir, { recursive: true });
+  await fs.writeFile(path.join(sshDir, 'config'), 'Include conf.d/*.conf\n', 'utf8');
+  await fs.writeFile(path.join(sshConfDir, 'lab.conf'), 'Host reona-d588\n  HostName 10.0.0.88\n  User reona\n', 'utf8');
+  assert.equal(readLocalSshUser('reona-d588', fakeLocalHome), 'reona');
+
+  // Custom home outside /home (e.g. /data/users/reona) with workspace in /data/projects/agents
+  const customHomeRel = path.join('data', 'users', 'reona');
+  await fs.mkdir(path.join(remoteDiskRoot, customHomeRel, '.antigravity-server'), { recursive: true });
+  await fs.mkdir(path.join(remoteDiskRoot, 'data', 'projects', 'agents'), { recursive: true });
+  await fs.mkdir(path.join(remoteDiskRoot, 'etc'), { recursive: true });
+  await fs.writeFile(
+    path.join(remoteDiskRoot, 'etc', 'passwd'),
+    'root:x:0:0:root:/root:/bin/bash\nreona:x:1001:1001::/data/users/reona:/bin/bash\n',
+    'utf8'
+  );
+
+  const mapRemoteToDisk = (uri) => path.join(remoteDiskRoot, ...String(uri.path || '/').split('/').filter(Boolean));
+  const fakeVscode = {
+    env: { remoteName: 'ssh-remote', extensionKind: 1 },
+    Uri: {
+      from({ scheme, authority, path: p }) {
+        return { scheme, authority, path: p };
+      },
+    },
+    workspace: {
+      workspaceFolders: [{ uri: { scheme: 'vscode-remote', authority: 'ssh-remote+reona-d588', path: '/data/projects/agents' } }],
+      fs: {
+        async stat(uri) {
+          const st = await fs.stat(mapRemoteToDisk(uri));
+          return { type: st.isDirectory() ? 2 : 1, mtime: Math.floor(st.mtimeMs), size: st.size };
+        },
+        async readDirectory(uri) {
+          const entries = await fs.readdir(mapRemoteToDisk(uri), { withFileTypes: true });
+          return entries.map((e) => [e.name, e.isDirectory() ? 2 : 1]);
+        },
+        async readFile(uri) {
+          return fs.readFile(mapRemoteToDisk(uri));
+        },
+        async createDirectory(uri) {
+          await fs.mkdir(mapRemoteToDisk(uri), { recursive: true });
+        },
+        async writeFile(uri, buf) {
+          await fs.writeFile(mapRemoteToDisk(uri), buf);
+        },
+      },
+    },
+  };
+
+  try {
+    // Before ~/.gemini/antigravity exists: locates /data/users/reona via /etc/passwd and reports remote-agy-dir-not-found
+    const missingAgy = await syncRemoteMirrorOnce(fakeVscode, localDataDir, { localHome: fakeLocalHome });
+    assert.equal(missingAgy.active, false);
+    assert.equal(missingAgy.isRemote, true);
+    assert.equal(missingAgy.reason, 'remote-agy-dir-not-found');
+    assert.equal(missingAgy.hostAlias, 'reona-d588');
+    assert.equal(missingAgy.remoteHome, '/data/users/reona');
+
+    const svc = await createDashboardService({
+      paths: {
+        pluginDataDir: localDataDir,
+        pluginConfig: path.join(tmpRoot, 'cfg.json'),
+        conversationsDir: path.join(tmpRoot, 'empty-local-convs'),
+        summariesDb: path.join(tmpRoot, 'empty-s.db'),
+      },
+    });
+    const notify1 = await svc.notifyRemoteMirror(missingAgy);
+    assert.equal(notify1.remoteMirrorStatus?.reason, 'remote-agy-dir-not-found');
+    assert.equal(notify1.remoteMirrorStatus?.remoteHome, '/data/users/reona');
+    const settings1 = await svc.getSettings();
+    assert.equal(settings1.activeRemoteDevice, null);
+    assert.equal(settings1.remoteMirrorStatus?.hostAlias, 'reona-d588');
+
+    // Once ~/.gemini/antigravity exists under /data/users/reona, mirroring activates seamlessly
+    await fs.mkdir(path.join(remoteDiskRoot, customHomeRel, '.gemini', 'antigravity', 'conversations'), { recursive: true });
+    const activeRes = await syncRemoteMirrorOnce(fakeVscode, localDataDir, { localHome: fakeLocalHome });
+    assert.equal(activeRes.active, true);
+    assert.equal(activeRes.remoteHome, '/data/users/reona');
+
+    const notify2 = await svc.notifyRemoteMirror(activeRes);
+    assert.ok(notify2.revision > notify1.revision);
+    const settings2 = await svc.getSettings();
+    assert.equal(settings2.activeRemoteDevice?.deviceId, activeRes.deviceId);
+    assert.equal(settings2.remoteMirrorStatus?.active, true);
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('remote-mirror reads, updates, and tests remote device config.json independently from local config', async () => {
+  const {
+    buildRemoteWebDavDraft,
+    getRemoteDeviceSettings,
+    syncRemoteMirrorOnce,
+    testRemoteDeviceFolder,
+    updateRemoteDeviceSettings,
+  } = require('../vscode-extension/remote-mirror.cjs');
+
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-remote-cfg-'));
+  const remoteDiskRoot = path.join(tmpRoot, 'remote-fs');
+  const localDataDir = path.join(tmpRoot, 'local-data');
+  const remoteHomeRel = path.join('home', 'reona');
+  await fs.mkdir(path.join(remoteDiskRoot, remoteHomeRel, '.gemini', 'antigravity', 'conversations'), { recursive: true });
+  await fs.mkdir(path.join(remoteDiskRoot, remoteHomeRel, 'Sync', 'agy', 'devices'), { recursive: true });
+  await fs.writeFile(
+    path.join(remoteDiskRoot, remoteHomeRel, 'Sync', 'agy', 'devices', 'peer-a.json'),
+    '{"deviceId":"peer-a"}\n',
+    'utf8'
+  );
+
+  const mapRemoteToDisk = (uri) => path.join(remoteDiskRoot, ...String(uri.path || '/').split('/').filter(Boolean));
+  const fakeVscode = {
+    env: { remoteName: 'ssh-remote', extensionKind: 1 },
+    Uri: {
+      from({ scheme, authority, path: p }) {
+        return { scheme, authority, path: p };
+      },
+    },
+    workspace: {
+      workspaceFolders: [{ uri: { scheme: 'vscode-remote', authority: 'ssh-remote+reona-d588', path: '/home/reona/agents' } }],
+      fs: {
+        async stat(uri) {
+          const st = await fs.stat(mapRemoteToDisk(uri));
+          return { type: st.isDirectory() ? 2 : 1, mtime: Math.floor(st.mtimeMs), size: st.size };
+        },
+        async readDirectory(uri) {
+          const entries = await fs.readdir(mapRemoteToDisk(uri), { withFileTypes: true });
+          return entries.map((e) => [e.name, e.isDirectory() ? 2 : 1]);
+        },
+        async readFile(uri) {
+          return fs.readFile(mapRemoteToDisk(uri));
+        },
+        async createDirectory(uri) {
+          await fs.mkdir(mapRemoteToDisk(uri), { recursive: true });
+        },
+        async writeFile(uri, buf) {
+          await fs.writeFile(mapRemoteToDisk(uri), buf);
+        },
+        async delete(uri) {
+          await fs.unlink(mapRemoteToDisk(uri));
+        },
+      },
+    },
+  };
+
+  try {
+    const synced = await syncRemoteMirrorOnce(fakeVscode, localDataDir);
+    assert.equal(synced.active, true);
+
+    const initial = await getRemoteDeviceSettings(fakeVscode, localDataDir, synced.deviceId);
+    assert.equal(initial.ok, true);
+    assert.equal(initial.settings.syncMode, 'local-only');
+
+    const updated = await updateRemoteDeviceSettings(fakeVscode, localDataDir, synced.deviceId, {
+      syncMode: 'both',
+      syncDir: '/home/reona/Sync/agy',
+      webdav: {
+        url: 'http://100.98.101.74/webdav',
+        remotePath: '/agy-sync-dashboard',
+        username: 'reona',
+        password: 'remote-secret',
+      },
+      deviceName: 'Reona-Q588',
+      syncIntervalMs: 300000,
+    });
+    assert.equal(updated.ok, true);
+    assert.equal(updated.settings.syncMode, 'both');
+    assert.equal(updated.settings.webdav.hasPassword, true);
+    assert.equal(updated.settings.deviceName, 'Reona-Q588');
+
+    // Blank password in draft preserves existing remote password for testing/saving
+    const draft = await buildRemoteWebDavDraft(fakeVscode, localDataDir, synced.deviceId, {
+      webdav: { url: 'http://100.98.101.74/webdav', remotePath: '/agy-sync-dashboard', username: 'reona' },
+    });
+    assert.equal(draft.webdav.password, 'remote-secret');
+
+    // Test remote folder probe + peer discovery
+    const folderRes = await testRemoteDeviceFolder(fakeVscode, localDataDir, synced.deviceId, '~/Sync/agy');
+    assert.equal(folderRes.ok, true);
+    assert.deepEqual(folderRes.deviceFiles, ['peer-a.json']);
+
+    // Clear password removes saved remote credential
+    const cleared = await updateRemoteDeviceSettings(fakeVscode, localDataDir, synced.deviceId, {
+      webdav: { clearPassword: true },
+    });
+    assert.equal(cleared.ok, true);
+    assert.equal(cleared.settings.webdav.hasPassword, false);
+
+    // Proposed-API remoteAuthority getter throwing in packaged VSIX must degrade cleanly to authority-missing
+    const emptyWindowVscode = {
+      env: {
+        remoteName: 'ssh-remote',
+        extensionKind: 1,
+        get remoteAuthority() {
+          throw new Error("Extension 'reona-ou.agy-sync-dashboard' CANNOT use API proposal: resolvers.");
+        },
+      },
+      workspace: { workspaceFolders: [] },
+    };
+    const emptyRes = await syncRemoteMirrorOnce(emptyWindowVscode, localDataDir);
+    assert.equal(emptyRes.active, false);
+    assert.equal(emptyRes.isRemote, true);
+    assert.equal(emptyRes.reason, 'authority-missing');
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});

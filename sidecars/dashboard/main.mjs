@@ -217,6 +217,7 @@ export async function createDashboardService(options = {}) {
   let lastHookSession = readJsonSafe(activeSessionFile, null);
   let activeRemoteDeviceId = '';
   let activeRemoteUpdatedAt = 0;
+  let lastRemoteMirrorStatus = null;
   const idleProbes = new Map();
   const runningOrderMap = new Map();
   let runningOrderSeq = 0;
@@ -626,6 +627,7 @@ export async function createDashboardService(options = {}) {
     return {
       remoteMirrors: mirrors,
       activeRemoteDevice,
+      remoteMirrorStatus: lastRemoteMirrorStatus,
     };
   }
 
@@ -645,7 +647,7 @@ export async function createDashboardService(options = {}) {
       buildSessionContext(convId, { forceTrajectories: forceQuota }),
     ]);
     const { quota, cleanSynced } = applyForecastAndStrip(synced, rawQuota);
-    const { remoteMirrors, activeRemoteDevice } = getRemoteDeviceContext();
+    const { remoteMirrors, activeRemoteDevice, remoteMirrorStatus } = getRemoteDeviceContext();
 
     return {
       revision,
@@ -656,6 +658,7 @@ export async function createDashboardService(options = {}) {
       sessionContext,
       activeRemoteDevice,
       remoteMirrors,
+      remoteMirrorStatus,
       ...cleanSynced,
     };
   }
@@ -716,12 +719,13 @@ export async function createDashboardService(options = {}) {
       buildSessionContext('auto', { forceTrajectories: false }),
     ]);
     const { quota, cleanSynced } = applyForecastAndStrip(updated.synced, rawQuota);
-    const { remoteMirrors, activeRemoteDevice } = getRemoteDeviceContext();
+    const { remoteMirrors, activeRemoteDevice, remoteMirrorStatus } = getRemoteDeviceContext();
     return {
       settings: updated.settings,
       candidates: updated.candidates,
       activeRemoteDevice,
       remoteMirrors,
+      remoteMirrorStatus,
       dashboard: {
         revision,
         appVersion: DASHBOARD_VERSION,
@@ -731,6 +735,7 @@ export async function createDashboardService(options = {}) {
         sessionContext,
         activeRemoteDevice,
         remoteMirrors,
+        remoteMirrorStatus,
         ...cleanSynced,
       },
     };
@@ -738,8 +743,8 @@ export async function createDashboardService(options = {}) {
 
   async function getSettings() {
     const { config, candidates, device } = await syncManager.ensureIdentityAndConfig();
-    const { remoteMirrors, activeRemoteDevice } = getRemoteDeviceContext();
-    return { settings: sanitizeSettingsForClient(config), candidates, device, activeRemoteDevice, remoteMirrors };
+    const { remoteMirrors, activeRemoteDevice, remoteMirrorStatus } = getRemoteDeviceContext();
+    return { settings: sanitizeSettingsForClient(config), candidates, device, activeRemoteDevice, remoteMirrors, remoteMirrorStatus };
   }
 
   async function testSettings(payload) {
@@ -795,18 +800,51 @@ export async function createDashboardService(options = {}) {
 
   async function notifyRemoteMirror(payload = {}) {
     const prevActive = activeRemoteDeviceId;
-    if (payload?.deviceId) {
+    const prevSig = lastRemoteMirrorStatus
+      ? `${lastRemoteMirrorStatus.active ? 1 : 0}|${lastRemoteMirrorStatus.reason}|${lastRemoteMirrorStatus.hostAlias}|${lastRemoteMirrorStatus.remoteHome}|${lastRemoteMirrorStatus.deviceId}|${lastRemoteMirrorStatus.error}`
+      : '';
+
+    if (payload?.active === false && payload?.isRemote) {
+      activeRemoteDeviceId = '';
+      activeRemoteUpdatedAt = 0;
+    } else if (payload?.deviceId) {
       recordActiveRemoteDevice(payload.deviceId);
     }
+
+    if (payload && (payload.isRemote || payload.active)) {
+      lastRemoteMirrorStatus = {
+        active: payload.active !== false,
+        isRemote: true,
+        reason: String(payload.reason || ''),
+        error: String(payload.error || ''),
+        remoteName: String(payload.remoteName || ''),
+        hostAlias: String(payload.hostAlias || ''),
+        remoteHome: String(payload.remoteHome || ''),
+        triedHomes: Array.isArray(payload.triedHomes) ? payload.triedHomes.slice(0, 12) : [],
+        hasConversationsDir: Boolean(payload.hasConversationsDir),
+        dbCount: Number(payload.dbCount || 0),
+        deviceId: String(payload.deviceId || ''),
+        updatedAt: Date.now(),
+      };
+    } else if (payload?.isRemote === false) {
+      lastRemoteMirrorStatus = null;
+    }
+
+    const nextSig = lastRemoteMirrorStatus
+      ? `${lastRemoteMirrorStatus.active ? 1 : 0}|${lastRemoteMirrorStatus.reason}|${lastRemoteMirrorStatus.hostAlias}|${lastRemoteMirrorStatus.remoteHome}|${lastRemoteMirrorStatus.deviceId}|${lastRemoteMirrorStatus.error}`
+      : '';
+    const statusChanged = nextSig !== prevSig;
+
     if (payload?.changed || payload?.forceSync || !syncManager.lastMerged) {
       await runSync({ forceWebDav: Boolean(payload?.forceWebDav) });
-    } else if (activeRemoteDeviceId && activeRemoteDeviceId !== prevActive) {
+    } else if ((activeRemoteDeviceId && activeRemoteDeviceId !== prevActive) || statusChanged) {
       revision += 1;
     }
     return {
       ok: true,
       revision,
       activeRemoteDeviceId,
+      remoteMirrorStatus: lastRemoteMirrorStatus,
     };
   }
 
