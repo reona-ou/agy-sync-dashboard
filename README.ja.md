@@ -172,7 +172,7 @@ node manage.mjs uninstall --purge-data
 3. **端末の表示名を変更すると重複カウントされますか？**  
    いいえ。`deviceId` は `device.json` に永続保存されているため、表示名を変更しても同一端末として扱われます。
 4. **Remote-SSH で接続するとクォータが「稼働中のローカル Antigravity サービスが見つかりません」になりますが？**  
-   会話データベースと `language_server` のクォータ RPC は Antigravity クライアントが動く**ローカル端末**にのみ存在し、リモートホストにはありません。VS Code 拡張は `ui` タイプとして宣言されているため、リモートウィンドウでもローカル側で動作します。もしリモート実行に固定している場合は、ユーザーの `settings.json` に `"remote.extensionKind": { "reona-ou.agy-sync-dashboard": "ui" }` を追加してウィンドウを再読み込みしてください。ネイティブのサイドバープラグインも、リモートホストの `~/.gemini/config/plugins` ではなくローカルにインストールしてください。
+   会話データベースと `language_server` のクォータ RPC は Antigravity クライアントが動く**ローカル端末**にのみ存在し、リモートホストにはありません。VS Code 拡張は `ui` タイプとして宣言されているため、リモートウィンドウでもローカル側で動作します。もしリモート実行に固定している場合は、ユーザーの `settings.json` に `"remote.extensionKind": { "reona-ou.agy-sync-dashboard": "ui" }` を追加してウィンドウを再読み込みしてください。ネイティブのサイドバープラグインも、リモートホストの `~/.gemini/config/plugins` ではなくローカルにインストールしてください。補足：Antigravity 2.37 以降、ローカル API は `agy --hub` が提供し（`language_server` プロセスは存在しません）、プラグインは `~/.gemini/antigravity/daemon/hub_*.json` のポートと CSRF トークンを使って接続します。
 
 ---
 

@@ -174,7 +174,7 @@ node manage.mjs uninstall --purge-data
 3. **本机重命名电脑后会不会重复统计？**  
    同一台设备的 `deviceId` 持久化保存在 `device.json` 中，修改“本机显示名称”不会新建设备；只有重装系统生成了新 `deviceId` 时才需要在同步目录手动清理旧设备的 `.json` 文件。
 4. **用 Remote-SSH 连到远程工作站后，配额显示“未检测到运行中的 Antigravity 本地服务”？**  
-   Antigravity 的对话数据库与 `language_server` 配额 RPC 都只存在于**运行客户端的本机**，远程主机上没有这些进程和数据。VS Code 扩展已声明为 `ui` 类型，在远程窗口中会固定跑在本机；若你曾把它强制到远程运行，请在用户 `settings.json` 中加入 `"remote.extensionKind": { "reona-ou.agy-sync-dashboard": "ui" }` 并重载窗口。原生侧栏插件同理，应安装在本机而不是远程主机的 `~/.gemini/config/plugins`。
+   Antigravity 的对话数据库与 `language_server` 配额 RPC 都只存在于**运行客户端的本机**，远程主机上没有这些进程和数据。VS Code 扩展已声明为 `ui` 类型，在远程窗口中会固定跑在本机；若你曾把它强制到远程运行，请在用户 `settings.json` 中加入 `"remote.extensionKind": { "reona-ou.agy-sync-dashboard": "ui" }` 并重载窗口。原生侧栏插件同理，应安装在本机而不是远程主机的 `~/.gemini/config/plugins`。补充：Antigravity 2.37 起本地接口由 `agy --hub` 提供（不再有 `language_server` 进程），插件改为读取 `~/.gemini/antigravity/daemon/hub_*.json` 中的端口与 CSRF 令牌来连接。
 
 ---
 

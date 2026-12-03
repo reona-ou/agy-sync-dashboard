@@ -1217,6 +1217,35 @@ test('discoverLanguageServer supports daemon hub_*.json files (v2.34+ without --
       }
     );
     assert.deepEqual(epLegacy, { pid: 1234, port: 1874, csrf: 'legacy-cli-tok' });
+
+    // 5) Antigravity >= 2.37 serves the RPC from `agy --hub` with no language_server
+    //    process at all, so daemon/hub_*.json must resolve on its own.
+    const hubOnlyDir = path.join(tmpRoot, 'hub-only');
+    await fs.mkdir(hubOnlyDir, { recursive: true });
+    await fs.writeFile(
+      path.join(hubOnlyDir, 'hub_12814.json'),
+      JSON.stringify({ pid: process.pid, httpsPort: 12817, httpPort: 12814, lsVersion: '2.37.0', csrfToken: 'agy-hub-tok' }),
+      'utf8'
+    );
+    const epAgyHub = await discoverLanguageServer(
+      { antigravityData: tmpRoot, daemonDir: hubOnlyDir, logCandidates: [logFile] },
+      {
+        env: {},
+        listProcesses: async () => [],
+        probePort: async (port) => port === 12814,
+      }
+    );
+    assert.deepEqual(epAgyHub, { pid: process.pid, port: 12814, csrf: 'agy-hub-tok' });
+
+    // 6) Nothing listening and no hub still reports a clear "not detected" error
+    await assert.rejects(
+      () =>
+        discoverLanguageServer(
+          { antigravityData: tmpRoot, daemonDir: emptyDaemon, logCandidates: [] },
+          { env: {}, listProcesses: async () => [], probePort: async () => false }
+        ),
+      /未检测到运行中的 Antigravity 语言服务/
+    );
   } finally {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }

@@ -411,7 +411,7 @@ export function buildStatus(paths) {
 
   return {
     plugin: PLUGIN_ID,
-    version: pluginMeta.version || '1.9.3',
+    version: pluginMeta.version || '1.9.5',
     installed,
     enabled,
     pluginDir,

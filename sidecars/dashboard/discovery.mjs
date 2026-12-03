@@ -82,6 +82,30 @@ function probePort(port, timeoutMs = 400) {
   });
 }
 
+function isPidAlive(pid) {
+  if (!validPid(pid)) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+/**
+ * Antigravity >= 2.37 exposes its RPC through `agy --hub --hub-port=<port>` and
+ * writes `daemon/hub_<port>.json` itself, so no process named `language_server`
+ * exists anymore. A hub file whose owning pid is alive and whose HTTP port
+ * accepts a connection is a usable endpoint; only the newest few are probed.
+ */
+async function pickLiveHub(hubs, probeFn) {
+  for (const hub of hubs.slice(0, 6)) {
+    if (!isPidAlive(hub.pid)) continue;
+    if (await probeFn(hub.port)) return { pid: hub.pid, port: hub.port, csrf: hub.csrf };
+  }
+  return null;
+}
+
 async function discoverWindowsPorts(pids, expectedPorts) {
   const wanted = new Set(pids.filter(validPid));
   if (!wanted.size) return new Map();
@@ -295,6 +319,11 @@ export async function discoverLanguageServer(paths = resolvePaths(), options = {
     if (envEndpoint) return envEndpoint;
   }
 
+  const daemonDir = paths.daemonDir || (paths.antigravityData ? join(paths.antigravityData, 'daemon') : '');
+  const hubs = await readHubDiscoveryFiles(daemonDir);
+  const hubEndpoint = await pickLiveHub(hubs, probeFn);
+  if (hubEndpoint) return hubEndpoint;
+
   const logs = [];
   for (const file of paths.logCandidates || []) {
     try {
@@ -309,12 +338,14 @@ export async function discoverLanguageServer(paths = resolvePaths(), options = {
   }
   logs.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
-  const daemonDir = paths.daemonDir || (paths.antigravityData ? join(paths.antigravityData, 'daemon') : '');
-  const hubs = await readHubDiscoveryFiles(daemonDir);
   const hints = [...new Set([...logs.flatMap((l) => l.ports), ...hubs.map((h) => h.port)])];
-  const processes = await listProcs(hints);
+  const processes = await Promise.resolve()
+    .then(() => listProcs(hints))
+    .catch(() => []);
   if (!processes.length) {
-    throw new Error('未检测到运行中的 Antigravity 语言服务');
+    throw new Error(
+      hubs.length ? '等待 Antigravity 本地接口就绪' : '未检测到运行中的 Antigravity 语言服务'
+    );
   }
 
   for (const hub of hubs) {
