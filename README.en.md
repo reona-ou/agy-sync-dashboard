@@ -171,6 +171,8 @@ node manage.mjs uninstall --purge-data
    Syncthing creates `*sync-conflict*.json` if two devices somehow wrote the same file concurrently. The plugin ignores conflict files automatically; delete the extra `*sync-conflict*` file inside `<syncDir>/devices/`.
 3. **Does renaming my device create duplicate device entries?**  
    No. `deviceId` is persisted in `device.json`. Changing the display name updates the existing device record without creating a duplicate.
+4. **Why does the quota card say "Local Antigravity language server not detected" after connecting over Remote-SSH?**  
+   The conversation database and the `language_server` quota RPC only exist on the machine that runs the Antigravity client; a remote host has neither. The VS Code extension is declared as `ui` kind, so it keeps running on your local machine inside remote windows. If it was forced to the remote side, add `"remote.extensionKind": { "reona-ou.agy-sync-dashboard": "ui" }` to your user `settings.json` and reload the window. The native sidecar plugin must likewise be installed locally, not under the remote host's `~/.gemini/config/plugins`.
 
 ---
 

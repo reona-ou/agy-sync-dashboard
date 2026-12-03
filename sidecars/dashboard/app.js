@@ -1103,6 +1103,10 @@
 
     if (!quota?.connected || !quota.groups?.length) {
       card.appendChild(el('p', { className: 'empty-note', text: dict.quotaOffline }));
+      const reason = typeof quota?.error === 'string' ? quota.error.trim() : '';
+      if (reason) {
+        card.appendChild(el('p', { className: 'quota-reason', text: reason }));
+      }
       return card;
     }
 

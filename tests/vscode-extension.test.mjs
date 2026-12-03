@@ -80,7 +80,17 @@ test('vscode-extension formatStatusBarCapsule renders context, quota, cache, spe
   try {
     const extPath = require.resolve('../vscode-extension/extension.cjs');
     delete require.cache[extPath];
-    const { formatStatusBarCapsule } = require('../vscode-extension/extension.cjs');
+    const { formatStatusBarCapsule, isRemoteWorkspaceHost, remoteHostText } = require('../vscode-extension/extension.cjs');
+
+    // Remote-SSH: only the workspace-kind instance is unable to reach local Antigravity paths.
+    assert.equal(isRemoteWorkspaceHost({ remoteName: 'ssh-remote+ws', extensionKind: 2 }), true);
+    assert.equal(isRemoteWorkspaceHost({ remoteName: 'ssh-remote+ws', extensionKind: 'workspace' }), true);
+    assert.equal(isRemoteWorkspaceHost({ remoteName: 'ssh-remote+ws', extensionKind: 1 }), false);
+    assert.equal(isRemoteWorkspaceHost({ remoteName: '', extensionKind: 2 }), false);
+    assert.equal(isRemoteWorkspaceHost({}), false);
+    assert.ok(remoteHostText('zh-cn').message.includes('remote.extensionKind'));
+    assert.ok(remoteHostText('ja').message.includes('remote.extensionKind'));
+    assert.ok(remoteHostText('de').message.includes('remote.extensionKind'));
 
     const normal = formatStatusBarCapsule({
       sessionContext: {
@@ -194,7 +204,7 @@ test('vscode-extension formatStatusBarCapsule renders context, quota, cache, spe
 
 test('vscode-extension buildVsix packages a valid VSIX archive with runtime and manifest', async () => {
   const extPkg = JSON.parse(await fs.readFile(path.resolve('vscode-extension', 'package.json'), 'utf8'));
-  assert.deepEqual(extPkg.extensionKind, ['ui', 'workspace']);
+  assert.deepEqual(extPkg.extensionKind, ['ui']);
   const res = await buildVsix();
   assert.equal(res.version, extPkg.version);
   assert.ok(res.fileCount > 10);

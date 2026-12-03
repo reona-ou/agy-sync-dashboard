@@ -26,6 +26,7 @@ VS Code & Antigravity IDE companion extension for [`agy-sync-dashboard`](https:/
 
 - Antigravity installed locally (`~/.gemini/antigravity`) for local conversation & quota telemetry.
 - Either an IDE Extension Host with Node `>= 22.5`, or a local `agy-node` / Node.js `>= 22.5` executable on `PATH` (or configured via `agySyncDashboard.nodePath`).
+- **Remote-SSH / WSL / Dev Containers**: shipped as a `ui`-kind extension, so it keeps running on the local client where Antigravity lives. Remote hosts expose neither the SQLite database nor a `language_server` endpoint. If it was ever pinned to the workspace side, restore local execution with `"remote.extensionKind": { "reona-ou.agy-sync-dashboard": "ui" }` and reload the window.
 
 ## Build `.vsix`
 
@@ -37,16 +38,16 @@ npm run build:vsix
 
 This syncs the shared runtime into `vscode-extension/runtime/` and outputs:
 
-`vscode-extension/dist/agy-sync-dashboard-vscode-1.8.0.vsix`
+`vscode-extension/dist/agy-sync-dashboard-vscode-1.9.4.vsix`
 
 ## Install Locally
 
 ```bash
 # Antigravity IDE
-antigravity-ide --install-extension vscode-extension/dist/agy-sync-dashboard-vscode-1.8.0.vsix
+antigravity-ide --install-extension vscode-extension/dist/agy-sync-dashboard-vscode-1.9.4.vsix
 
 # VS Code
-code --install-extension vscode-extension/dist/agy-sync-dashboard-vscode-1.8.0.vsix
+code --install-extension vscode-extension/dist/agy-sync-dashboard-vscode-1.9.4.vsix
 ```
 
 Or install via the Extensions view menu: **Install from VSIX...**.
