@@ -110,6 +110,23 @@ node manage.mjs status
 
 ---
 
+## リモートワークステーション / ヘッドレス収集（任意）
+
+Remote-SSH ウィンドウでは Antigravity のエージェントと会話データベースは**リモートホスト側**にあるため、ローカルのパネルにはローカルの使用量しか出ません。そのホストで収集スクリプトを一度実行すれば、通常のデバイスとして統合表示に加わります：
+
+```bash
+./scripts/install-remote-collector.sh \
+  --device-name GPUWorkstation-wang \
+  --webdav-url http://100.98.101.74/webdav \
+  --webdav-path /agy-sync-dashboard \
+  --webdav-user reona \
+  --every 10
+```
+
+利用可能な Node（システム / `agy` 同梱 / リモートサーバー内蔵）を検出し、`config.json` を書き込み、即座に 1 回スキャンして公開したうえで **systemd user timer** または **crontab** を登録します。WebDAV に到達できない場合は `--sync-mode folder --sync-dir <マウント済み共有>` を使い、`--uninstall` で定期実行を解除できます。単発実行は `node sidecars/dashboard/sync-cli.mjs`（`--test` で経路を先に検証）。
+
+---
+
 ## 日常管理・テストコマンド
 
 ```bash

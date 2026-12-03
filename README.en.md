@@ -110,6 +110,23 @@ node manage.mjs status
 
 ---
 
+## Remote Workstation / Headless Collection (optional)
+
+Inside a Remote-SSH window the Antigravity agent and its conversation database live on the **remote host**, so the local panel only sees local usage. Run the collector once on that host and it joins the merged view like any other device:
+
+```bash
+./scripts/install-remote-collector.sh \
+  --device-name GPUWorkstation-wang \
+  --webdav-url http://100.98.101.74/webdav \
+  --webdav-path /agy-sync-dashboard \
+  --webdav-user reona \
+  --every 10
+```
+
+It picks a usable Node (system, `agy`-bundled, or the remote-server build), writes `config.json`, publishes one snapshot immediately, then installs a **systemd user timer** or **crontab** entry. Use `--sync-mode folder --sync-dir <mounted share>` when WebDAV is unreachable from that host, and `--uninstall` to drop the schedule. For a single pass without a scheduler run `node sidecars/dashboard/sync-cli.mjs` (`--test` probes the transport first).
+
+---
+
 ## Daily Management & Testing Commands
 
 ```bash
