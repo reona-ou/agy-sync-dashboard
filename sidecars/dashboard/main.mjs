@@ -804,6 +804,24 @@ export async function createDashboardService(options = {}) {
       ? `${lastRemoteMirrorStatus.active ? 1 : 0}|${lastRemoteMirrorStatus.reason}|${lastRemoteMirrorStatus.hostAlias}|${lastRemoteMirrorStatus.remoteHome}|${lastRemoteMirrorStatus.deviceId}|${lastRemoteMirrorStatus.error}`
       : '';
 
+    let rpcEndpointChanged = false;
+    if ((payload?.active === false && payload?.isRemote) || payload?.isRemote === false) {
+      if (quotaClient?.remoteEndpoint) rpcEndpointChanged = true;
+      quotaClient?.setRemoteEndpoint?.(null);
+    } else if (payload && Object.prototype.hasOwnProperty.call(payload, 'remoteRpcEndpoint')) {
+      const prevRpc = quotaClient?.remoteEndpoint;
+      quotaClient?.setRemoteEndpoint?.(payload.remoteRpcEndpoint || null);
+      const nextRpc = quotaClient?.remoteEndpoint;
+      rpcEndpointChanged =
+        Boolean(prevRpc) !== Boolean(nextRpc) ||
+        (prevRpc &&
+          nextRpc &&
+          (prevRpc.host !== nextRpc.host ||
+            prevRpc.port !== nextRpc.port ||
+            prevRpc.protocol !== nextRpc.protocol ||
+            prevRpc.csrf !== nextRpc.csrf));
+    }
+
     if (payload?.active === false && payload?.isRemote) {
       activeRemoteDeviceId = '';
       activeRemoteUpdatedAt = 0;
@@ -837,7 +855,7 @@ export async function createDashboardService(options = {}) {
 
     if (payload?.changed || payload?.forceSync || !syncManager.lastMerged) {
       await runSync({ forceWebDav: Boolean(payload?.forceWebDav) });
-    } else if ((activeRemoteDeviceId && activeRemoteDeviceId !== prevActive) || statusChanged) {
+    } else if ((activeRemoteDeviceId && activeRemoteDeviceId !== prevActive) || statusChanged || rpcEndpointChanged) {
       revision += 1;
     }
     return {

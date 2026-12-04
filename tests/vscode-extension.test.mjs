@@ -679,3 +679,110 @@ test('remote-mirror reads, updates, and tests remote device config.json independ
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('remote-mirror discovers remote daemon hub_*.json, skips dead PIDs, forwards port via asExternalUri, and caches verified RPC endpoint', async () => {
+  const http = require('node:http');
+  const { createRemoteMirrorManager } = require('../vscode-extension/remote-mirror.cjs');
+
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-remote-rpc-ext-'));
+  const remoteDiskRoot = path.join(tmpRoot, 'remote-fs');
+  const localDataDir = path.join(tmpRoot, 'local-data');
+  const homeRel = path.join('home', 'user');
+  const daemonDir = path.join(remoteDiskRoot, homeRel, '.gemini', 'antigravity', 'daemon');
+  await fs.mkdir(path.join(remoteDiskRoot, homeRel, '.gemini', 'antigravity', 'conversations'), { recursive: true });
+  await fs.mkdir(daemonDir, { recursive: true });
+  await fs.mkdir(path.join(remoteDiskRoot, 'proc', 'self'), { recursive: true });
+  await fs.mkdir(path.join(remoteDiskRoot, 'proc', '22222'), { recursive: true });
+
+  await fs.writeFile(
+    path.join(daemonDir, 'hub_11111.json'),
+    JSON.stringify({ pid: 11111, httpPort: 11111, httpsPort: 11112, csrfToken: 'dead-tok' }),
+    'utf8'
+  );
+  await fs.writeFile(
+    path.join(daemonDir, 'hub_44123.json'),
+    JSON.stringify({ pid: 22222, httpPort: 44123, httpsPort: 35013, lsVersion: '2.37.0', csrfToken: 'ssh-live-tok' }),
+    'utf8'
+  );
+
+  const server = http.createServer((req, res) => {
+    if (req.headers['x-codeium-csrf-token'] !== 'ssh-live-tok') {
+      res.writeHead(403);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ userStatus: { email: 'ssh@example.com' } }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const forwardedPort = server.address().port;
+
+  let forwardCalls = [];
+  const mapRemoteToDisk = (uri) => path.join(remoteDiskRoot, ...String(uri.path || '/').split('/').filter(Boolean));
+  const fakeVscode = {
+    env: {
+      remoteName: 'ssh-remote',
+      extensionKind: 1,
+      async asExternalUri(uri) {
+        const s = uri.toString();
+        forwardCalls.push(s);
+        if (s.includes(':44123')) {
+          return { toString: () => `http://127.0.0.1:${forwardedPort}/` };
+        }
+        return uri;
+      },
+    },
+    Uri: {
+      from({ scheme, authority, path: p }) {
+        return { scheme, authority, path: p };
+      },
+      parse(str) {
+        return { toString: () => str };
+      },
+    },
+    workspace: {
+      workspaceFolders: [{ uri: { scheme: 'vscode-remote', authority: 'ssh-remote+GPU-Workstation', path: '/home/user/work' } }],
+      fs: {
+        async stat(uri) {
+          const st = await fs.stat(mapRemoteToDisk(uri));
+          return { type: st.isDirectory() ? 2 : 1, mtime: Math.floor(st.mtimeMs), size: st.size };
+        },
+        async readDirectory(uri) {
+          const entries = await fs.readdir(mapRemoteToDisk(uri), { withFileTypes: true });
+          return entries.map((e) => [e.name, e.isDirectory() ? 2 : 1]);
+        },
+        async readFile(uri) {
+          return fs.readFile(mapRemoteToDisk(uri));
+        },
+        async writeFile(uri, buf) {
+          await fs.mkdir(path.dirname(mapRemoteToDisk(uri)), { recursive: true });
+          await fs.writeFile(mapRemoteToDisk(uri), buf);
+        },
+      },
+    },
+  };
+
+  try {
+    const manager = createRemoteMirrorManager({ vscode: fakeVscode, localDataDir });
+    const syncRes = await manager.syncNow();
+    assert.equal(syncRes.active, true);
+
+    const ep1 = await manager.ensureRpcEndpoint();
+    assert.ok(ep1);
+    assert.equal(ep1.host, '127.0.0.1');
+    assert.equal(ep1.port, forwardedPort);
+    assert.equal(ep1.csrf, 'ssh-live-tok');
+    assert.equal(ep1.remotePid, 22222);
+    assert.equal(ep1.remotePort, 44123);
+    assert.equal(ep1.hostAlias, 'GPU-Workstation');
+    assert.deepEqual(forwardCalls, ['http://127.0.0.1:44123']);
+
+    // Second call reuses verified forwarded port without re-invoking asExternalUri
+    const ep2 = await manager.ensureRpcEndpoint();
+    assert.deepEqual(ep2, ep1);
+    assert.deepEqual(forwardCalls, ['http://127.0.0.1:44123']);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});

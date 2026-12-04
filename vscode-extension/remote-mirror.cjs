@@ -3,6 +3,8 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const http = require('node:http');
+const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -11,6 +13,7 @@ const FILE_TYPE_DIRECTORY = 2;
 const FILE_TYPE_SYMLINK = 64;
 const VALID_SYNC_MODES = ['folder', 'webdav', 'both', 'local-only'];
 const DEFAULT_REMOTE_SYNC_INTERVAL_MS = 600_000;
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
 function sanitizeSlug(raw) {
   return (
@@ -1149,12 +1152,201 @@ function getRemotePickDefaultUri(vscodeApi, localDataDir, deviceId, initialDir =
   return makeRemoteUri(vscodeApi, ctx.authority, targetPath, ctx.baseUri);
 }
 
-function createRemoteMirrorManager({ vscode, localDataDir, onSynced }) {
+function probeForwardedRpc(endpoint, timeoutMs = 2500) {
+  if (!endpoint || !endpoint.port || !endpoint.csrf) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const payload = '{}';
+    const useHttps = endpoint.protocol === 'https:';
+    const reqFn = useHttps ? https.request : http.request;
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    let req;
+    try {
+      req = reqFn(
+        {
+          hostname: endpoint.host || '127.0.0.1',
+          port: endpoint.port,
+          method: 'POST',
+          path: '/exa.language_server_pb.LanguageServerService/GetUserStatus',
+          ...(useHttps ? { rejectUnauthorized: false } : {}),
+          headers: {
+            'Content-Type': 'application/json',
+            'Connect-Protocol-Version': '1',
+            'x-codeium-csrf-token': endpoint.csrf,
+            'Content-Length': Buffer.byteLength(payload),
+          },
+        },
+        (res) => {
+          let raw = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            if (raw.length < 256 * 1024) raw += chunk;
+          });
+          res.on('end', () => {
+            if (res.statusCode !== 200) return done(false);
+            try {
+              const parsed = JSON.parse(raw);
+              done(Boolean(parsed && typeof parsed === 'object'));
+            } catch {
+              done(false);
+            }
+          });
+        }
+      );
+      req.on('error', () => done(false));
+      req.setTimeout(timeoutMs, () => {
+        req.destroy();
+        done(false);
+      });
+      req.end(payload);
+    } catch {
+      done(false);
+    }
+  });
+}
+
+async function readRemoteHubCandidates(vscodeApi, authority, remoteHome, baseUri = null) {
+  if (!authority || !remoteHome) return [];
+  const daemonDir = `${remoteHome}/.gemini/antigravity/daemon`;
+  const entries = await readRemoteDir(vscodeApi, authority, daemonDir, baseUri);
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+
+  const jsonFiles = [];
+  for (const [name, ftype] of entries) {
+    if (!isFileType(ftype)) continue;
+    if (!name.endsWith('.json') || name.startsWith('.') || name.endsWith('.tmp')) continue;
+    if (name.toLowerCase().includes('sync-conflict')) continue;
+    jsonFiles.push(name);
+  }
+  if (!jsonFiles.length) return [];
+
+  const withStats = await mapConcurrent(jsonFiles, 6, async (name) => {
+    const st = await statRemote(vscodeApi, authority, `${daemonDir}/${name}`, baseUri);
+    return { name, mtime: Number(st?.mtime || 0) };
+  });
+  withStats.sort((a, b) => b.mtime - a.mtime);
+
+  const parsedHubs = (
+    await mapConcurrent(withStats.slice(0, 12), 6, async ({ name, mtime }) => {
+      const buf = await readRemoteFile(vscodeApi, authority, `${daemonDir}/${name}`, baseUri);
+      const parsed = readJsonBufferSafe(buf, null);
+      const pid = Number(parsed?.pid);
+      const port = Number(parsed?.httpPort);
+      const csrf = typeof parsed?.csrfToken === 'string' ? parsed.csrfToken.trim() : '';
+      if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0xffffffff) return null;
+      if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+      if (!csrf) return null;
+      return { name, pid, port, csrf, mtime };
+    })
+  ).filter(Boolean);
+
+  if (!parsedHubs.length) return [];
+
+  // When remote /proc is available (Linux), skip dead PIDs before opening port forwards.
+  const procSelf = await statRemote(vscodeApi, authority, '/proc/self', baseUri);
+  const procDir = procSelf ? procSelf : await statRemote(vscodeApi, authority, '/proc', baseUri);
+  if (procDir) {
+    const aliveFlags = await mapConcurrent(parsedHubs, 6, async (hub) => {
+      const st = await statRemote(vscodeApi, authority, `/proc/${hub.pid}`, baseUri);
+      return Boolean(st);
+    });
+    if (procSelf || aliveFlags.some(Boolean)) {
+      return parsedHubs.filter((_, idx) => aliveFlags[idx]).slice(0, 6);
+    }
+  }
+
+  return parsedHubs.slice(0, 6);
+}
+
+async function forwardRemoteLoopbackPort(vscodeApi, remotePort, timeoutMs = 4000) {
+  if (typeof vscodeApi?.env?.asExternalUri !== 'function') return null;
+  const rawStr = `http://127.0.0.1:${remotePort}`;
+  const targetUri = vscodeApi.Uri?.parse
+    ? vscodeApi.Uri.parse(rawStr)
+    : {
+        scheme: 'http',
+        authority: `127.0.0.1:${remotePort}`,
+        path: '/',
+        toString: () => `${rawStr}/`,
+      };
+  let timer = null;
+  try {
+    const extUri = await Promise.race([
+      Promise.resolve(vscodeApi.env.asExternalUri(targetUri)),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('asExternalUri timeout')), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    const uriStr = typeof extUri === 'string' ? extUri : extUri?.toString?.(true) || extUri?.toString?.() || '';
+    if (!uriStr) return null;
+    const parsed = new URL(uriStr);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!LOOPBACK_HOSTS.has(host)) return null;
+    const port = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+    return { protocol: parsed.protocol, host, port };
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function resolveRemoteRpcEndpoint(vscodeApi, target, remoteHome, options = {}) {
+  if (!target?.authority || !remoteHome) return null;
+  const baseUri = target.sampleUris?.[0] || null;
+  const probeFn = options.probeRpc || probeForwardedRpc;
+  const forwardFn = options.forwardPort || forwardRemoteLoopbackPort;
+  const candidates = await readRemoteHubCandidates(vscodeApi, target.authority, remoteHome, baseUri);
+  if (!candidates.length) return null;
+
+  const cached = options.cached;
+  if (
+    cached &&
+    !options.force &&
+    candidates.some((c) => c.pid === cached.remotePid && c.port === cached.remotePort && c.csrf === cached.csrf)
+  ) {
+    if (await probeFn(cached, 2000)) {
+      return cached;
+    }
+  }
+
+  for (const hub of candidates) {
+    const forwarded = await forwardFn(vscodeApi, hub.port);
+    if (!forwarded) continue;
+    const ep = {
+      protocol: forwarded.protocol,
+      host: forwarded.host,
+      port: forwarded.port,
+      csrf: hub.csrf,
+      remotePid: hub.pid,
+      remotePort: hub.port,
+      hostAlias: target.hostAlias || '',
+      deviceId: options.deviceId || '',
+    };
+    if (await probeFn(ep, 2500)) {
+      return ep;
+    }
+  }
+
+  return null;
+}
+
+function createRemoteMirrorManager({ vscode, localDataDir, onSynced, probeRpc, forwardPort }) {
   const cachedHomes = new Map();
   const cachedIdentities = new Map();
   let inFlight = null;
   let lastRunAt = 0;
   let lastResult = null;
+  let cachedRpc = null;
+  let inFlightRpc = null;
+  let lastRpcFailAt = 0;
 
   const runSync = async ({ force = false, timeoutMs = 8000 } = {}) => {
     const enabled = vscode?.workspace
@@ -1171,6 +1363,7 @@ function createRemoteMirrorManager({ vscode, localDataDir, onSynced }) {
       };
       lastRunAt = Date.now();
       lastResult = disabledRes;
+      cachedRpc = null;
       if (disabledRes.isRemote && typeof onSynced === 'function') {
         await onSynced(disabledRes).catch(() => {});
       }
@@ -1192,6 +1385,7 @@ function createRemoteMirrorManager({ vscode, localDataDir, onSynced }) {
         .then(async (res) => {
           lastRunAt = Date.now();
           lastResult = res;
+          if (!res?.active) cachedRpc = null;
           if ((res?.active || res?.isRemote) && typeof onSynced === 'function') {
             await onSynced(res).catch(() => {});
           }
@@ -1206,6 +1400,7 @@ function createRemoteMirrorManager({ vscode, localDataDir, onSynced }) {
           };
           lastRunAt = Date.now();
           lastResult = errRes;
+          cachedRpc = null;
           if (errRes.isRemote && typeof onSynced === 'function') {
             await onSynced(errRes).catch(() => {});
           }
@@ -1226,9 +1421,51 @@ function createRemoteMirrorManager({ vscode, localDataDir, onSynced }) {
     ]);
   };
 
+  const ensureRpcEndpoint = async ({ force = false } = {}) => {
+    if (!lastResult || lastResult.timedOut) {
+      await runSync({ force: false, timeoutMs: 5000 }).catch(() => null);
+    }
+    if (!lastResult?.active) return null;
+    const target = detectRemoteTarget(vscode);
+    const remoteHome = lastResult.remoteHome || (target?.authority ? cachedHomes.get(target.authority) : '');
+    if (!target?.authority || !remoteHome) return null;
+    if (!force && !cachedRpc && Date.now() - lastRpcFailAt < 15_000) {
+      return null;
+    }
+    if (!inFlightRpc) {
+      inFlightRpc = resolveRemoteRpcEndpoint(vscode, target, remoteHome, {
+        cached: cachedRpc,
+        force,
+        deviceId: lastResult.deviceId || '',
+        probeRpc,
+        forwardPort,
+      })
+        .then((ep) => {
+          if (ep) {
+            cachedRpc = ep;
+            lastRpcFailAt = 0;
+          } else {
+            cachedRpc = null;
+            lastRpcFailAt = Date.now();
+          }
+          return ep;
+        })
+        .catch(() => {
+          cachedRpc = null;
+          lastRpcFailAt = Date.now();
+          return null;
+        })
+        .finally(() => {
+          inFlightRpc = null;
+        });
+    }
+    return inFlightRpc;
+  };
+
   return {
     syncNow: (opts = {}) => runSync({ ...opts, force: true }),
     syncIfNeeded: (opts = {}) => runSync({ ...opts, force: false }),
+    ensureRpcEndpoint,
     renameDevice: (deviceId, newDeviceName) =>
       renameRemoteDevice(vscode, localDataDir, deviceId, newDeviceName, { cachedIdentities }),
     getRemoteSettings: (deviceId) => getRemoteDeviceSettings(vscode, localDataDir, deviceId),
@@ -1247,14 +1484,18 @@ module.exports = {
   createRemoteMirrorManager,
   detectRemoteTarget,
   extractHomeFromUriPath,
+  forwardRemoteLoopbackPort,
   getRemoteDeviceSettings,
   getRemotePickDefaultUri,
   parseHostInfoFromAuthority,
   parseSshConfigUser,
+  probeForwardedRpc,
   readLocalSshUser,
+  readRemoteHubCandidates,
   renameRemoteDevice,
   resolveRemoteHome,
   resolveRemoteIdentity,
+  resolveRemoteRpcEndpoint,
   syncRemoteMirrorOnce,
   testRemoteDeviceFolder,
   updateRemoteDeviceSettings,

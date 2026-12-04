@@ -1,19 +1,45 @@
 import { createHash } from 'node:crypto';
-import { request } from 'node:http';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { resolveModelMeta } from './collector.mjs';
 import { discoverLanguageServer } from './discovery.mjs';
 
 const RPC_SERVICE = '/exa.language_server_pb.LanguageServerService/';
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
+
+function normalizeRemoteEndpoint(ep) {
+  if (!ep || typeof ep !== 'object') return null;
+  const protocol = ep.protocol === 'https:' ? 'https:' : 'http:';
+  const rawHost = String(ep.host || '127.0.0.1').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!LOOPBACK_HOSTS.has(rawHost)) return null;
+  const port = Number(ep.port);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+  const csrf = typeof ep.csrf === 'string' ? ep.csrf.trim() : '';
+  if (!csrf) return null;
+  return {
+    protocol,
+    host: rawHost,
+    port,
+    csrf,
+    remotePid: Number.isSafeInteger(ep.remotePid) ? ep.remotePid : null,
+    remotePort: Number.isInteger(ep.remotePort) ? ep.remotePort : null,
+    hostAlias: typeof ep.hostAlias === 'string' ? ep.hostAlias.trim() : '',
+    deviceId: typeof ep.deviceId === 'string' ? ep.deviceId.trim() : '',
+  };
+}
 
 function callLocalRpc(endpoint, method, body = {}) {
   return new Promise((resolve, reject) => {
     const payload = JSON.stringify(body);
-    const req = request(
+    const useHttps = endpoint.protocol === 'https:';
+    const reqFn = useHttps ? httpsRequest : httpRequest;
+    const req = reqFn(
       {
-        hostname: '127.0.0.1',
+        hostname: endpoint.host || '127.0.0.1',
         port: endpoint.port,
         method: 'POST',
         path: `${RPC_SERVICE}${method}`,
+        ...(useHttps ? { rejectUnauthorized: false } : {}),
         headers: {
           'Content-Type': 'application/json',
           'Connect-Protocol-Version': '1',
@@ -286,9 +312,12 @@ export function parseRpcGeneratorContext(response) {
  * and active cascade trajectories via local RPC.
  */
 export class QuotaClient {
-  constructor(paths = null) {
+  constructor(paths = null, options = {}) {
     this.paths = paths;
+    this.discoverLocal = options.discoverLocal || discoverLanguageServer;
+    this.rpcCall = options.rpcCall || callLocalRpc;
     this.endpoint = null;
+    this.remoteEndpoint = null;
     this.lastResult = null;
     this.lastFetchedAt = 0;
     this.lastTrajectories = null;
@@ -296,21 +325,59 @@ export class QuotaClient {
     this.inFlightTrajectories = null;
   }
 
+  setRemoteEndpoint(endpoint) {
+    const next = normalizeRemoteEndpoint(endpoint);
+    const prev = this.remoteEndpoint;
+    const same =
+      (!prev && !next) ||
+      (prev &&
+        next &&
+        prev.protocol === next.protocol &&
+        prev.host === next.host &&
+        prev.port === next.port &&
+        prev.csrf === next.csrf);
+    this.remoteEndpoint = next;
+    if (!same) {
+      if (this.endpoint?.isRemoteFallback) {
+        this.endpoint = null;
+      }
+      if (!this.lastResult?.connected) {
+        this.lastFetchedAt = 0;
+      }
+    }
+  }
+
+  async discoverEndpoint() {
+    try {
+      const localEp = await this.discoverLocal(this.paths || undefined);
+      return { ...localEp, isRemoteFallback: false };
+    } catch (localErr) {
+      if (this.remoteEndpoint) {
+        return { ...this.remoteEndpoint, isRemoteFallback: true };
+      }
+      throw localErr;
+    }
+  }
+
   async callWithEndpointRetry(method, body = {}) {
     if (!this.endpoint) {
-      this.endpoint = await discoverLanguageServer(this.paths || undefined);
+      this.endpoint = await this.discoverEndpoint();
     }
     try {
-      return await callLocalRpc(this.endpoint, method, body);
+      return await this.rpcCall(this.endpoint, method, body);
     } catch {
-      this.endpoint = await discoverLanguageServer(this.paths || undefined);
-      return await callLocalRpc(this.endpoint, method, body);
+      this.endpoint = await this.discoverEndpoint();
+      return await this.rpcCall(this.endpoint, method, body);
     }
   }
 
   async fetch(force = false) {
     if (!force && this.lastResult && Date.now() - this.lastFetchedAt < 15_000) {
       return this.lastResult;
+    }
+
+    if (force && this.endpoint?.isRemoteFallback) {
+      this.endpoint = null;
     }
 
     try {
@@ -326,7 +393,7 @@ export class QuotaClient {
         || ''
       ).trim();
 
-      const quotaResp = await callLocalRpc(
+      const quotaResp = await this.rpcCall(
         this.endpoint,
         'RetrieveUserQuotaSummary',
         force ? { forceRefresh: true } : {},
@@ -334,6 +401,8 @@ export class QuotaClient {
 
       this.lastResult = {
         connected: true,
+        source: this.endpoint?.isRemoteFallback ? 'remote-ssh' : 'local',
+        ...(this.endpoint?.isRemoteFallback && this.endpoint?.hostAlias ? { remoteHost: this.endpoint.hostAlias } : {}),
         accountHash,
         maskedEmail: maskEmail(email),
         planName,
