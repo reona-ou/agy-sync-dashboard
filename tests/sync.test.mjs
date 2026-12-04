@@ -17,6 +17,7 @@ import {
 } from '../sidecars/dashboard/forecast.mjs';
 import { createDashboardService, createStandaloneHttpServer, pickNativeFolder } from '../sidecars/dashboard/main.mjs';
 import {
+  QuotaClient,
   normalizeQuotaSummary,
   normalizeTrajectorySummaries,
   parseRpcGeneratorContext,
@@ -2192,6 +2193,142 @@ test('SyncManager collects mirrored SSH remote devices, publishes them to syncDi
     assert.equal(folderSnap.local.totals.totalTokens, 1000);
     assert.ok(uploaded.includes(mirrorId));
   } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('QuotaClient falls back to remoteEndpoint when local discovery fails and notifyRemoteMirror wires it without leaking csrf', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-remote-rpc-'));
+  const rpcCalls = [];
+  const rpcServer = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    void raw;
+    if (req.headers['x-codeium-csrf-token'] !== 'remote-hub-csrf') {
+      res.writeHead(403);
+      res.end();
+      return;
+    }
+    const method = String(req.url || '').split('/').pop();
+    rpcCalls.push(method);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (method === 'GetUserStatus') {
+      res.end(JSON.stringify({ userStatus: { email: 'alice@example.com', userTier: { name: 'Pro' } } }));
+    } else if (method === 'RetrieveUserQuotaSummary') {
+      res.end(
+        JSON.stringify({
+          groups: [
+            {
+              groupId: 'gemini',
+              displayName: 'Gemini',
+              buckets: [{ bucketId: '5h', window: '5h', remainingFraction: 0.85, resetTime: new Date(Date.now() + 3600_000).toISOString() }],
+            },
+          ],
+        })
+      );
+    } else if (method === 'GetAllCascadeTrajectories') {
+      res.end(
+        JSON.stringify({
+          trajectorySummaries: {
+            'remote-traj-1': {
+              summary: 'Remote SSH Task',
+              status: 'CASCADE_RUN_STATUS_RUNNING',
+              lastModifiedTime: new Date().toISOString(),
+            },
+          },
+        })
+      );
+    } else {
+      res.end('{}');
+    }
+  });
+
+  await new Promise((resolve) => rpcServer.listen(0, '127.0.0.1', resolve));
+  const rpcPort = rpcServer.address().port;
+
+  try {
+    let localAvailable = false;
+    const quotaClient = new QuotaClient(null, {
+      discoverLocal: async () => {
+        if (!localAvailable) throw new Error('等待 Antigravity 本地接口就绪');
+        return { pid: 100, port: rpcPort, csrf: 'remote-hub-csrf' };
+      },
+    });
+
+    // Reject non-loopback hosts safely
+    quotaClient.setRemoteEndpoint({ host: 'evil.example.com', port: rpcPort, csrf: 'remote-hub-csrf' });
+    assert.equal(quotaClient.remoteEndpoint, null);
+
+    const dataDir = path.join(tmpRoot, 'data');
+    const manager = new SyncManager({
+      paths: { pluginDataDir: dataDir, conversationsDir: path.join(tmpRoot, 'c'), summariesDb: path.join(tmpRoot, 's.db') },
+      collector: {
+        async collect() {
+          return {
+            collectedAt: Date.now(),
+            conversationCount: 0,
+            totals: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thinkingTokens: 0, totalTokens: 0, generations: 0 },
+            byDate: {},
+            byModel: {},
+            recentConversations: [],
+          };
+        },
+      },
+      dataDir,
+    });
+
+    const service = await createDashboardService({
+      paths: { pluginDataDir: dataDir, pluginConfig: path.join(tmpRoot, 'cfg.json'), conversationsDir: path.join(tmpRoot, 'c'), summariesDb: path.join(tmpRoot, 's.db') },
+      syncManager: manager,
+      quotaClient,
+    });
+
+    // Without remote endpoint and without local Antigravity, quota stays disconnected
+    const before = await service.getDashboard({ forceQuota: true });
+    assert.equal(before.quota.connected, false);
+    assert.match(before.quota.error, /等待 Antigravity 本地接口就绪/);
+
+    // Notify with forwarded Remote-SSH RPC endpoint
+    const notifyRes = await service.notifyRemoteMirror({
+      active: true,
+      isRemote: true,
+      hostAlias: 'GPUWorkstation-wang',
+      remoteHome: '/home/reona',
+      deviceId: 'gpu-1',
+      remoteRpcEndpoint: {
+        protocol: 'http:',
+        host: '127.0.0.1',
+        port: rpcPort,
+        csrf: 'remote-hub-csrf',
+        remotePid: 212417,
+        remotePort: 44123,
+        hostAlias: 'GPUWorkstation-wang',
+      },
+    });
+    assert.equal(JSON.stringify(notifyRes).includes('remote-hub-csrf'), false);
+
+    const dash = await service.getDashboard({ forceQuota: true });
+    assert.equal(dash.quota.connected, true);
+    assert.equal(dash.quota.source, 'remote-ssh');
+    assert.equal(dash.quota.remoteHost, 'GPUWorkstation-wang');
+    assert.equal(dash.quota.groups[0].windows[0].remainingFraction, 0.85);
+    assert.equal(dash.sessionContext.current.conversationId, 'remote-traj-1');
+    assert.equal(dash.sessionContext.current.isRunning, true);
+    assert.equal(JSON.stringify(dash).includes('remote-hub-csrf'), false);
+    assert.ok(rpcCalls.includes('GetUserStatus'));
+    assert.ok(rpcCalls.includes('RetrieveUserQuotaSummary'));
+
+    // When local Antigravity becomes available, force refresh prefers local over remote fallback
+    localAvailable = true;
+    const localDash = await service.getDashboard({ forceQuota: true });
+    assert.equal(localDash.quota.connected, true);
+    assert.equal(localDash.quota.source, 'local');
+
+    // Disconnecting remote mirror clears remoteEndpoint
+    await service.notifyRemoteMirror({ active: false, isRemote: true });
+    assert.equal(quotaClient.remoteEndpoint, null);
+  } finally {
+    await new Promise((resolve) => rpcServer.close(resolve));
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });

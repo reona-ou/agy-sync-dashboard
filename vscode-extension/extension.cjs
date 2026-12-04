@@ -279,7 +279,8 @@ function formatStatusBarCapsule(data) {
   }
 
   if (quota?.connected && quota.groups?.length) {
-    md.appendMarkdown(`\n**Account Quotas**${quota.maskedEmail ? ` (${quota.maskedEmail})` : ''}\n`);
+    const remoteTag = quota.source === 'remote-ssh' && quota.remoteHost ? ` · SSH: ${quota.remoteHost}` : '';
+    md.appendMarkdown(`\n**Account Quotas**${quota.maskedEmail ? ` (${quota.maskedEmail}${remoteTag})` : remoteTag ? ` (${remoteTag.slice(3)})` : ''}\n`);
     for (const grp of quota.groups) {
       for (const win of grp.windows || []) {
         const frac = Math.max(0, Math.min(1, Number(win.remainingFraction || 0)));
@@ -348,6 +349,23 @@ async function activate(context) {
     }
   }
 
+  const buildMirrorNotifyPayload = (res, extra = {}) => ({
+    active: Boolean(res?.active),
+    isRemote: Boolean(res?.isRemote),
+    reason: res?.reason || '',
+    error: res?.error || '',
+    remoteName: res?.remoteName || '',
+    authority: res?.authority || '',
+    hostAlias: res?.hostAlias || '',
+    remoteHome: res?.remoteHome || '',
+    triedHomes: Array.isArray(res?.triedHomes) ? res.triedHomes : [],
+    hasConversationsDir: Boolean(res?.hasConversationsDir),
+    dbCount: Number(res?.dbCount || 0),
+    deviceId: res?.deviceId || '',
+    changed: Boolean(res?.changed),
+    ...extra,
+  });
+
   let remoteMirror = null;
   if (!remoteHost && backend) {
     const localDataDir =
@@ -361,21 +379,7 @@ async function activate(context) {
         await backend.handleApi(
           '/api/remote-mirror/notify',
           'POST',
-          JSON.stringify({
-            active: Boolean(res.active),
-            isRemote: Boolean(res.isRemote),
-            reason: res.reason || '',
-            error: res.error || '',
-            remoteName: res.remoteName || '',
-            authority: res.authority || '',
-            hostAlias: res.hostAlias || '',
-            remoteHome: res.remoteHome || '',
-            triedHomes: Array.isArray(res.triedHomes) ? res.triedHomes : [],
-            hasConversationsDir: Boolean(res.hasConversationsDir),
-            dbCount: Number(res.dbCount || 0),
-            deviceId: res.deviceId || '',
-            changed: Boolean(res.changed),
-          })
+          JSON.stringify(buildMirrorNotifyPayload(res))
         );
       },
     });
@@ -390,6 +394,36 @@ async function activate(context) {
       } catch {}
     }
   };
+
+  async function maybeResolveRemoteQuota(res, { reqUrl, reqMethod = 'GET', reqBody = '', force = false, notifyWebviews = false } = {}) {
+    if (!remoteMirror || !backend || !res?.ok || !res?.bodyText) return res;
+    if (!remoteMirror.getLastResult()?.active) return res;
+    let parsedBody = null;
+    try {
+      parsedBody = JSON.parse(res.bodyText);
+    } catch {
+      return res;
+    }
+    if (parsedBody?.quota?.connected !== false) return res;
+
+    const ep = await remoteMirror.ensureRpcEndpoint({ force }).catch(() => null);
+    if (!ep) return res;
+
+    const mirrorRes = remoteMirror.getLastResult() || { active: true, isRemote: true };
+    await backend
+      .handleApi(
+        '/api/remote-mirror/notify',
+        'POST',
+        JSON.stringify(buildMirrorNotifyPayload(mirrorRes, { changed: false, remoteRpcEndpoint: ep }))
+      )
+      .catch(() => {});
+
+    const nextRes = await backend.handleApi(reqUrl, reqMethod, reqBody);
+    if (notifyWebviews && nextRes?.ok) {
+      broadcastMessage({ type: 'agy-refresh' });
+    }
+    return nextRes;
+  }
 
   const wireWebview = (webview) => {
     webviews.add(webview);
@@ -702,7 +736,15 @@ async function activate(context) {
           }
         }
 
-        const res = await backend.handleApi(url, method, apiBody);
+        let res = await backend.handleApi(url, method, apiBody);
+        if (parsed.pathname === '/api/dashboard' || parsed.pathname === '/api/sync') {
+          res = await maybeResolveRemoteQuota(res, {
+            reqUrl: url,
+            reqMethod: method,
+            reqBody: apiBody,
+            force: parsed.pathname === '/api/sync' || parsed.searchParams.get('force') === '1',
+          });
+        }
         void webview.postMessage({
           type: 'agy-api-res',
           id,
@@ -781,7 +823,15 @@ async function activate(context) {
         await remoteMirror.syncNow({ timeoutMs: 2500 }).catch(() => {});
       }
       const q = forceQuota ? '?quotaRefresh=1' : '';
-      const res = await backend.handleApi(`/api/dashboard${q}`, 'GET', '');
+      const reqUrl = `/api/dashboard${q}`;
+      let res = await backend.handleApi(reqUrl, 'GET', '');
+      res = await maybeResolveRemoteQuota(res, {
+        reqUrl: '/api/dashboard?quotaRefresh=1',
+        reqMethod: 'GET',
+        reqBody: '',
+        force: forceQuota,
+        notifyWebviews: true,
+      });
       if (res.ok && res.bodyText) {
         const data = JSON.parse(res.bodyText);
         const formatted = formatStatusBarCapsule(data);
@@ -826,7 +876,7 @@ async function activate(context) {
     void remoteMirror
       .syncNow({ timeoutMs: 8000 })
       .then((r) => {
-        if (r?.changed) void refreshStatusBar(false);
+        if (r?.changed || r?.active) void refreshStatusBar(false);
       })
       .catch(() => {});
 
