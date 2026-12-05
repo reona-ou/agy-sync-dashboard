@@ -1984,6 +1984,18 @@ select.input.filter-select {
   padding-left: 2px;
 }
 
+.field-hint.ok {
+  color: var(--agy-ok-ink);
+}
+
+.field-hint.warn {
+  color: var(--agy-warn-ink);
+}
+
+.field-hint.danger {
+  color: var(--agy-danger-ink);
+}
+
 .test-box {
   border-radius: var(--agy-r-md);
   padding: 9px 11px;

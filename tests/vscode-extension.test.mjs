@@ -347,6 +347,12 @@ test('remote-mirror incrementally mirrors Remote-SSH SQLite DBs via vscode.works
   };
 
   const prevDataDir = process.env.AG_SYNC_DATA_DIR;
+  const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  const fakeHome = path.join(tmpRoot, 'home');
+  await fs.mkdir(fakeHome, { recursive: true });
+  process.env.HOME = fakeHome;
+  process.env.USERPROFILE = fakeHome;
   process.env.AG_SYNC_DATA_DIR = localDataDir;
   let client;
   try {
@@ -458,6 +464,10 @@ test('remote-mirror incrementally mirrors Remote-SSH SQLite DBs via vscode.works
     if (client) await client.dispose();
     if (prevDataDir === undefined) delete process.env.AG_SYNC_DATA_DIR;
     else process.env.AG_SYNC_DATA_DIR = prevDataDir;
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });

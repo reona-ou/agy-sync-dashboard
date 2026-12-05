@@ -423,7 +423,7 @@ export function buildStatus(paths) {
       url: dav.url || '',
       remotePath: dav.remotePath || '/agy-sync-dashboard',
       username: dav.username || '',
-      hasPassword: Boolean(dav.password),
+      hasPassword: Boolean(dav.password || dav.passwordRef),
     },
     deviceId: device.deviceId || '',
     deviceName: localCfg.deviceName || device.deviceName || '',

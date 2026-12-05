@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
+import { MAX_PEER_SNAPSHOT_BYTES, sanitizePeerSnapshot } from './snapshot-sanitizer.mjs';
 
 export const DEFAULT_WEBDAV_REMOTE_PATH = '/agy-sync-dashboard';
 const REQUEST_TIMEOUT_MS = 12_000;
-const DEFAULT_UPLOAD_KEEPALIVE_MS = 15 * 60_000;
+const DEFAULT_UPLOAD_KEEPALIVE_MS = 60 * 60_000;
+const MAX_PUBLIC_KEY_BYTES = 64 * 1024;
 
 export function isRateLimitedStatus(status) {
   return status === 429 || status === 503;
@@ -47,6 +49,8 @@ function decodeXmlEntities(str) {
 
 /**
  * Normalize WebDAV configuration fields without altering credential characters.
+ * `password` is the in-memory plaintext (never written to disk by sync.mjs);
+ * `passwordRef` points at the OS credential store.
  */
 export function normalizeWebDavConfig(raw = {}) {
   const url = String(raw?.url || '').trim().replace(/\/+$/, '');
@@ -63,6 +67,9 @@ export function normalizeWebDavConfig(raw = {}) {
     remotePath,
     username,
     password,
+    passwordRef: String(raw?.passwordRef || '').trim(),
+    passwordStore: String(raw?.passwordStore || '').trim(),
+    encryption: raw?.encryption === 'off' ? 'off' : 'auto',
   };
 }
 
@@ -75,7 +82,9 @@ export function redactWebDavConfig(raw = {}) {
     url: norm.url,
     remotePath: norm.remotePath,
     username: norm.username,
-    hasPassword: norm.password.length > 0,
+    hasPassword: Boolean(norm.password || norm.passwordRef),
+    passwordStore: norm.passwordStore,
+    encryption: norm.encryption,
   };
 }
 
@@ -112,14 +121,17 @@ export function buildWebDavUrls(rawConfig) {
     ],
     devicesDirUrl: `${rootUrl}/${devicesSegments.join('/')}/`,
     snapshotUrl: (deviceId) => `${rootUrl}/${devicesSegments.join('/')}/${encodeURIComponent(deviceId)}.json`,
+    publicKeyUrl: (deviceId) => `${rootUrl}/${devicesSegments.join('/')}/${encodeURIComponent(deviceId)}.pub`,
     fileUrl: (fileName) => `${rootUrl}/${devicesSegments.join('/')}/${encodeURIComponent(fileName)}`,
   };
 }
 
 /**
  * Parse WebDAV PROPFIND XML (namespace-agnostic) into file metadata entries.
+ * Extensions default to .json to keep the public helper backward compatible.
  */
-export function parsePropfindXml(xmlText) {
+export function parsePropfindXml(xmlText, options = {}) {
+  const extensions = Array.isArray(options.extensions) && options.extensions.length > 0 ? options.extensions : ['.json'];
   const responses = [];
   const blockRegex = /<(?:[a-zA-Z0-9_-]+:)?response\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_-]+:)?response>/gi;
   let match;
@@ -143,7 +155,8 @@ export function parsePropfindXml(xmlText) {
     }
 
     if (!name || name.startsWith('.') || name.endsWith('.tmp')) continue;
-    if (!name.toLowerCase().endsWith('.json')) continue;
+    const lowerName = name.toLowerCase();
+    if (!extensions.some((ext) => lowerName.endsWith(String(ext).toLowerCase()))) continue;
 
     const etagMatch = block.match(/<(?:[a-zA-Z0-9_-]+:)?getetag\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_-]+:)?getetag>/i);
     const modMatch = block.match(/<(?:[a-zA-Z0-9_-]+:)?getlastmodified\b[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_-]+:)?getlastmodified>/i);
@@ -151,13 +164,37 @@ export function parsePropfindXml(xmlText) {
     responses.push({
       name,
       href: rawHref,
+      kind: lowerName.endsWith('.pub') ? 'public-key' : 'snapshot',
       etag: etagMatch ? decodeXmlEntities(etagMatch[1].trim()) : '',
       lastModified: modMatch ? decodeXmlEntities(modMatch[1].trim()) : '',
-      isConflict: name.toLowerCase().includes('sync-conflict'),
+      isConflict: lowerName.includes('sync-conflict'),
     });
   }
 
   return responses;
+}
+
+async function readTextLimited(res, maxBytes) {
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) throw new Error('Response too large');
+    return text;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error('Response too large');
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 const PROPFIND_BODY = `<?xml version="1.0" encoding="utf-8" ?>
@@ -177,7 +214,20 @@ export class WebDavSyncClient {
     this.fetchImpl = options.fetchImpl || globalThis.fetch;
     this.ensuredKey = null;
     this.peerCache = new Map();
+    this.publicKeyCache = new Map();
+    this.publishedPublicKeys = new Set();
     this.lastUploadByTarget = new Map();
+  }
+
+  hydratePeerCache(urls, snapshots, versionTags) {
+    if (!urls || !Array.isArray(snapshots)) return;
+    for (const snapshot of snapshots) {
+      if (!snapshot?.deviceId) continue;
+      const name = `${snapshot.deviceId}.json`;
+      const versionTag = versionTags?.[name];
+      if (!versionTag) continue;
+      this.peerCache.set(urls.fileUrl(name), { versionTag, snapshot });
+    }
   }
 
   buildAuthHeader(cfg) {
@@ -221,6 +271,7 @@ export class WebDavSyncClient {
       err.isRateLimit = true;
       err.retryAfterMs = parseRetryAfterMs(res.headers);
     }
+    if (res.status === 412) err.isConflict = true;
     return err;
   }
 
@@ -301,16 +352,210 @@ export class WebDavSyncClient {
     }
 
     const xml = await res.text();
-    const entries = parsePropfindXml(xml);
+    const entries = parsePropfindXml(xml, { extensions: ['.json', '.pub'] });
     const conflictFiles = entries.filter((e) => e.isConflict).map((e) => e.name);
-    const files = entries.filter((e) => !e.isConflict);
-    return { urls, files, conflictFiles };
+    const files = entries.filter((e) => !e.isConflict && e.kind === 'snapshot');
+    const pubFiles = entries.filter((e) => !e.isConflict && e.kind === 'public-key');
+    return { urls, files, pubFiles, conflictFiles };
+  }
+
+  async uploadPublicKey(rawConfig, keyDoc) {
+    const urls = await this.ensureDevicesDir(rawConfig);
+    const deviceId = String(keyDoc?.deviceId || '').trim();
+    const publicKey = String(keyDoc?.publicKey || '').trim();
+    if (!deviceId || !publicKey) throw new Error('Invalid public key document');
+    const cacheKey = `${urls.cfg.url}|${urls.cfg.remotePath}|${deviceId}|${publicKey}`;
+    if (this.publishedPublicKeys.has(cacheKey)) return { skipped: true, url: urls.publicKeyUrl(deviceId) };
+
+    const payload = JSON.stringify(
+      {
+        v: 1,
+        deviceId,
+        publicKey,
+        ...(keyDoc.instanceId ? { instanceId: String(keyDoc.instanceId) } : {}),
+        updatedAt: Date.now(),
+      },
+      null,
+      2
+    ) + '\n';
+    const res = await this.send(
+      urls.publicKeyUrl(deviceId),
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: payload,
+      },
+      urls.cfg
+    );
+    if (!res.ok && res.status !== 201 && res.status !== 204) {
+      throw this.createHttpError(res, 'PUT public key');
+    }
+    this.publishedPublicKeys.add(cacheKey);
+    return { skipped: false, url: urls.publicKeyUrl(deviceId) };
+  }
+
+  async fetchPeerPublicKeys(rawConfig, listing = null) {
+    const resolved = listing || (await this.listRemoteDeviceFiles(rawConfig));
+    const out = [];
+    for (const entry of (resolved.pubFiles || []).slice(0, 64)) {
+      const deviceIdFromName = entry.name.replace(/\.pub$/i, '');
+      const fileUrl = resolved.urls.publicKeyUrl(deviceIdFromName);
+      const versionTag = entry.etag || entry.lastModified || '';
+      const cached = this.publicKeyCache.get(fileUrl);
+      if (cached && versionTag && cached.versionTag === versionTag) {
+        out.push(cached.keyDoc);
+        continue;
+      }
+      try {
+        const res = await this.send(fileUrl, { method: 'GET' }, resolved.urls.cfg);
+        if (!res.ok) continue;
+        const text = await readTextLimited(res, MAX_PUBLIC_KEY_BYTES);
+        const parsed = JSON.parse(text);
+        if (!parsed || parsed.v !== 1) continue;
+        const deviceId = String(parsed.deviceId || '').trim();
+        if (!deviceId || deviceIdFromName !== deviceId) continue;
+        if (typeof parsed.publicKey !== 'string') continue;
+        const keyDoc = {
+          deviceId,
+          publicKey: parsed.publicKey,
+          instanceId: typeof parsed.instanceId === 'string' ? parsed.instanceId : '',
+          updatedAt: Number(parsed.updatedAt || 0),
+        };
+        if (versionTag) this.publicKeyCache.set(fileUrl, { versionTag, keyDoc });
+        out.push(keyDoc);
+      } catch {
+        // A broken public key only means we cannot address that peer yet.
+      }
+    }
+    return out;
+  }
+
+  async fetchSnapshotAt(rawConfig, targetUrl, options = {}) {
+    const urls = buildWebDavUrls(rawConfig);
+    const res = await this.send(targetUrl, { method: 'GET' }, urls.cfg);
+    if (res.status === 404) return { ok: false, notFound: true };
+    if (!res.ok) return { ok: false, status: res.status, error: this.formatHttpError(res.status, 'GET') };
+    const text = await readTextLimited(res, MAX_PEER_SNAPSHOT_BYTES);
+    let raw;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return { ok: false, error: 'Invalid JSON' };
+    }
+    try {
+      const snapshot = options.decodeSnapshot
+        ? await options.decodeSnapshot(raw, { name: String(targetUrl).split('/').pop() })
+        : sanitizePeerSnapshot(raw);
+      if (!snapshot) return { ok: false, error: 'Invalid peer snapshot' };
+      return { ok: true, snapshot, etag: res.headers.get('etag') || '' };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  async fetchPeerSnapshots(rawConfig, currentDeviceId, options = {}) {
+    const listing = options.listing || (await this.listRemoteDeviceFiles(rawConfig));
+    const { urls, files, conflictFiles } = listing;
+    const selfFile = `${currentDeviceId}.json`;
+    const peerEntries = files.filter((f) => f.name !== selfFile);
+
+    const peerSnapshots = [];
+    const invalidPeers = [];
+    const versionTags = Object.create(null);
+    let bytesIn = 0;
+    const concurrency = 4;
+    for (let i = 0; i < peerEntries.length; i += concurrency) {
+      const batch = peerEntries.slice(i, i + concurrency);
+      const loaded = await Promise.all(
+        batch.map(async (entry) => {
+          const fileUrl = urls.fileUrl(entry.name);
+          const versionTag = entry.etag || entry.lastModified || '';
+          const cached = this.peerCache.get(fileUrl);
+          if (cached && versionTag && cached.versionTag === versionTag) {
+            versionTags[entry.name] = versionTag;
+            return cached.snapshot;
+          }
+
+          const res = await this.send(fileUrl, { method: 'GET' }, urls.cfg);
+          if (!res.ok) return null;
+          try {
+            const text = await readTextLimited(res, MAX_PEER_SNAPSHOT_BYTES);
+            bytesIn += Buffer.byteLength(text, 'utf8');
+            const parsed = JSON.parse(text);
+            const snapshot = options.decodeSnapshot
+              ? await options.decodeSnapshot(parsed, entry)
+              : sanitizePeerSnapshot(parsed);
+            if (snapshot === undefined) return null;
+            if (!snapshot) {
+              invalidPeers.push({ name: entry.name, reason: 'invalid snapshot' });
+              return null;
+            }
+            if (versionTag) {
+              this.peerCache.set(fileUrl, { versionTag, snapshot });
+              versionTags[entry.name] = versionTag;
+            }
+            return snapshot;
+          } catch (err) {
+            invalidPeers.push({ name: entry.name, reason: err?.message || String(err) });
+            return null;
+          }
+        })
+      );
+
+      for (const snap of loaded) {
+        if (snap) peerSnapshots.push(snap);
+      }
+    }
+
+    return {
+      peerSnapshots,
+      conflictFiles,
+      invalidPeers,
+      bytesIn,
+      versionTags,
+      remoteDirUrl: urls.devicesDirUrl,
+      listing,
+    };
+  }
+
+  async getTargetEtag(targetUrl, cfg) {
+    try {
+      const head = await this.send(targetUrl, { method: 'HEAD' }, cfg);
+      if (head.status === 404) return { exists: false, etag: '' };
+      if (head.ok) {
+        const etag = head.headers.get('etag') || '';
+        return { exists: true, etag };
+      }
+    } catch {
+      // Fall through to PROPFIND; PUT will surface the real error.
+    }
+    try {
+      const prop = await this.send(
+        targetUrl,
+        {
+          method: 'PROPFIND',
+          headers: { Depth: '0', 'Content-Type': 'application/xml; charset=utf-8' },
+          body: PROPFIND_BODY,
+        },
+        cfg
+      );
+      if (prop.status === 207 || prop.status === 200) {
+        const xml = await prop.text();
+        const entries = parsePropfindXml(xml, { extensions: ['.json'] });
+        return { exists: true, etag: entries[0]?.etag || '' };
+      }
+    } catch {}
+    return { exists: null, etag: '' };
   }
 
   async uploadSnapshot(rawConfig, snapshot, options = {}) {
     const urls = await this.ensureDevicesDir(rawConfig);
     const targetUrl = urls.snapshotUrl(snapshot.deviceId);
-    const contentHash = computeSnapshotContentHash(snapshot);
+    const encoded = options.encodeSnapshot
+      ? await options.encodeSnapshot(snapshot)
+      : { payload: JSON.stringify(snapshot, null, 2) + '\n', hash: computeSnapshotContentHash(snapshot), encrypted: false };
+    const payload = String(encoded.payload || '');
+    const contentHash = options.contentHash || encoded.hash || computeSnapshotContentHash(snapshot);
     const prev = this.lastUploadByTarget.get(targetUrl);
     const lastHash = options.lastUploadHash || prev?.hash || '';
     const lastUploadedAt = Number(options.lastUploadAt || prev?.uploadedAt || 0);
@@ -322,94 +567,95 @@ export class WebDavSyncClient {
       lastUploadedAt > 0 &&
       Date.now() - lastUploadedAt < keepaliveMs
     ) {
-      return { url: targetUrl, hash: contentHash, skipped: true };
+      return { url: targetUrl, hash: contentHash, skipped: true, bytes: 0, encrypted: Boolean(encoded.encrypted) };
     }
 
-    const payload = JSON.stringify(snapshot, null, 2) + '\n';
+    const headers = {
+      'Content-Type': encoded.contentType || 'application/json; charset=utf-8',
+    };
+    const target = await this.getTargetEtag(targetUrl, urls.cfg);
+    const strongEtag = target.etag && !String(target.etag).startsWith('W/') ? target.etag : '';
+    if (strongEtag) headers['If-Match'] = strongEtag;
+    else if (target.exists === false) headers['If-None-Match'] = '*';
 
-    let res = await this.send(
-      targetUrl,
-      {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        body: payload,
-      },
-      urls.cfg
-    );
-
-    if (res.status === 404 || res.status === 409) {
-      this.ensuredKey = null;
-      await this.ensureDevicesDir(rawConfig, true);
-      res = await this.send(
+    const sendPut = async (extraHeaders) =>
+      this.send(
         targetUrl,
         {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          headers: { ...headers, ...extraHeaders },
           body: payload,
         },
         urls.cfg
       );
+
+    let res = await sendPut({});
+
+    if (res.status === 404 || res.status === 409) {
+      this.ensuredKey = null;
+      await this.ensureDevicesDir(rawConfig, true);
+      res = await sendPut({});
     }
 
-    if (!res.ok && res.status !== 201 && res.status !== 204) {
-      throw this.createHttpError(res, 'PUT');
-    }
-
-    this.lastUploadByTarget.set(targetUrl, { hash: contentHash, uploadedAt: Date.now() });
-    return { url: targetUrl, hash: contentHash, skipped: false };
-  }
-
-  async fetchPeerSnapshots(rawConfig, currentDeviceId) {
-    const { urls, files, conflictFiles } = await this.listRemoteDeviceFiles(rawConfig);
-    const selfFile = `${currentDeviceId}.json`;
-    const peerEntries = files.filter((f) => f.name !== selfFile);
-
-    const peerSnapshots = [];
-    const concurrency = 4;
-    for (let i = 0; i < peerEntries.length; i += concurrency) {
-      const batch = peerEntries.slice(i, i + concurrency);
-      const loaded = await Promise.all(
-        batch.map(async (entry) => {
-          const fileUrl = urls.fileUrl(entry.name);
-          const versionTag = entry.etag || entry.lastModified || '';
-          const cached = this.peerCache.get(fileUrl);
-          if (cached && versionTag && cached.versionTag === versionTag) {
-            return cached.snapshot;
-          }
-
-          const res = await this.send(fileUrl, { method: 'GET' }, urls.cfg);
-          if (!res.ok) return null;
-          try {
-            const parsed = await res.json();
-            if (parsed && parsed.schemaVersion === 1 && typeof parsed.deviceId === 'string' && parsed.local?.totals) {
-              if (versionTag) {
-                this.peerCache.set(fileUrl, { versionTag, snapshot: parsed });
-              }
-              return parsed;
-            }
-          } catch {
-            // Skip unreadable JSON without failing other peers.
-          }
-          return null;
-        })
-      );
-
-      for (const snap of loaded) {
-        if (snap) peerSnapshots.push(snap);
+    if (res.status === 412 && typeof options.onPreconditionFailed === 'function') {
+      const decision = await options.onPreconditionFailed({
+        targetUrl,
+        rawConfig,
+        payload,
+        contentHash,
+      });
+      if (decision?.skip) {
+        return {
+          url: targetUrl,
+          hash: contentHash,
+          skipped: true,
+          conflict: true,
+          bytes: 0,
+          encrypted: Boolean(encoded.encrypted),
+        };
+      }
+      if (decision?.retry && decision?.etag && !String(decision.etag).startsWith('W/')) {
+        const retryHeaders = { ...headers, 'If-Match': decision.etag };
+        delete retryHeaders['If-None-Match'];
+        res = await this.send(
+          targetUrl,
+          {
+            method: 'PUT',
+            headers: retryHeaders,
+            body: payload,
+          },
+          urls.cfg
+        );
       }
     }
 
-    return { peerSnapshots, conflictFiles, remoteDirUrl: urls.devicesDirUrl };
+    if (!res.ok && res.status !== 201 && res.status !== 204) {
+      const err = this.createHttpError(res, 'PUT');
+      err.bytes = Buffer.byteLength(payload, 'utf8');
+      throw err;
+    }
+
+    const uploadedAt = Date.now();
+    this.lastUploadByTarget.set(targetUrl, { hash: contentHash, uploadedAt });
+    return {
+      url: targetUrl,
+      hash: contentHash,
+      skipped: false,
+      bytes: Buffer.byteLength(payload, 'utf8'),
+      encrypted: Boolean(encoded.encrypted),
+      etag: res.headers.get('etag') || '',
+    };
   }
 
   async testConnection(rawConfig) {
     const start = Date.now();
-    const { urls, files, conflictFiles } = await this.listRemoteDeviceFiles(rawConfig);
+    const { urls, files, pubFiles, conflictFiles } = await this.listRemoteDeviceFiles(rawConfig);
     return {
       ok: true,
       latencyMs: Date.now() - start,
       remoteDirUrl: urls.devicesDirUrl,
       deviceFiles: files.map((f) => f.name),
+      publicKeyFiles: pubFiles.map((f) => f.name),
       conflictFiles,
     };
   }

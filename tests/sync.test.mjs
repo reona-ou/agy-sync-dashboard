@@ -1874,23 +1874,23 @@ test('WebDAV rate limit (503) avoids MKCOL amplification, applies cooldown, and 
       syncMode: 'webdav',
       webdav: { url: `http://127.0.0.1:${davPort}/dav`, remotePath: '/agy-sync-dashboard', username: 'u', password: 'p' },
     });
-    assert.equal(methodCounts.PUT, 1);
+    assert.equal(methodCounts.PUT, 2);
 
     // 1. Background sync (forceWebDav: false) within 60s must throttle without hitting WebDAV
     const propfindBeforeThrottle = methodCounts.PROPFIND;
     const throttledRes = await manager.syncOnce({ forceWebDav: false });
     assert.equal(throttledRes.syncStatus.ok, true);
     assert.equal(methodCounts.PROPFIND, propfindBeforeThrottle);
-    assert.equal(methodCounts.PUT, 1);
+    assert.equal(methodCounts.PUT, 2);
 
     // 2. Explicit forceWebDav with unchanged tokens skips redundant PUT
     await manager.syncOnce({ forceWebDav: true });
-    assert.equal(methodCounts.PUT, 1);
+    assert.equal(methodCounts.PUT, 2);
 
     // 3. Explicit forceWebDav with changed tokens uploads PUT
     tokensNow = 2000;
     await manager.syncOnce({ forceWebDav: true });
-    assert.equal(methodCounts.PUT, 2);
+    assert.equal(methodCounts.PUT, 3);
 
     // 4. Server returns 503 on PROPFIND: must NOT fall through to MKCOL, must enter cooldown
     inject503 = true;

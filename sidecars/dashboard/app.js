@@ -118,6 +118,22 @@
       passPlaceholderSaved: '已保存（留空保持不变）',
       passSavedHint: '已在本机安全保存密码，留空保存不会覆盖原密码。',
       passClearedMsg: '密码将在保存时清除。',
+      labelDavEncryption: '端到端加密（自动密钥）',
+      davEncryptionHint: '设备之间自动交换公钥；私钥只保存在本机，不会上传。',
+      securityHttps: 'HTTPS 传输',
+      securityLoopback: '本机回环',
+      securityTailscale: 'Tailscale / 加密隧道',
+      securityHttp: 'HTTP 未启用 TLS；请确认在 Tailscale 或可信内网',
+      securityUnconfigured: '尚未配置 WebDAV',
+      securityInvalid: 'WebDAV 地址格式异常',
+      encryptionOn: '端到端加密已启用',
+      encryptionOff: '端到端加密已关闭，会话标题会脱敏后上传',
+      diagSecurity: '传输安全',
+      diagEncryption: '加密',
+      diagTraffic: '本月流量',
+      diagCredential: '凭据存储',
+      diagConflict: '设备冲突',
+      diagInvalidPeers: '异常快照',
       clearPassBtn: '清除',
       prefsSectionTitle: '设备与偏好设置',
       labelSyncDir: '同步文件夹路径 (Syncthing / 网盘)',
@@ -340,6 +356,22 @@
       passPlaceholderSaved: 'Saved (leave blank to keep)',
       passSavedHint: 'Password saved locally. Leave blank to keep existing credential.',
       passClearedMsg: 'Saved password will be removed on Save.',
+      labelDavEncryption: 'End-to-end encryption (automatic keys)',
+      davEncryptionHint: 'Devices exchange public keys automatically; private keys stay on this machine.',
+      securityHttps: 'HTTPS transport',
+      securityLoopback: 'Local loopback',
+      securityTailscale: 'Tailscale / encrypted tunnel',
+      securityHttp: 'HTTP has no TLS; confirm you are on Tailscale or a trusted LAN',
+      securityUnconfigured: 'WebDAV is not configured',
+      securityInvalid: 'WebDAV URL is invalid',
+      encryptionOn: 'End-to-end encryption enabled',
+      encryptionOff: 'End-to-end encryption disabled; conversation titles are redacted before upload',
+      diagSecurity: 'Transport',
+      diagEncryption: 'Encryption',
+      diagTraffic: 'Traffic this month',
+      diagCredential: 'Credential store',
+      diagConflict: 'Device conflict',
+      diagInvalidPeers: 'Invalid snapshots',
       clearPassBtn: 'Clear',
       prefsSectionTitle: 'Device & Preferences',
       labelSyncDir: 'Sync Folder Path (Syncthing / Cloud Drive)',
@@ -562,6 +594,22 @@
       passPlaceholderSaved: '保存済み（空欄で現状維持）',
       passSavedHint: 'パスワードはローカルに安全保存されています。空欄のまま保存すると変更されません。',
       passClearedMsg: '保存時にパスワードが削除されます。',
+      labelDavEncryption: 'エンドツーエンド暗号化（自動鍵）',
+      davEncryptionHint: 'デバイス間で公開鍵を自動交換します。秘密鍵はこの端末にのみ保存されます。',
+      securityHttps: 'HTTPS 通信',
+      securityLoopback: 'ローカルループバック',
+      securityTailscale: 'Tailscale / 暗号化トンネル',
+      securityHttp: 'HTTP は TLS 未使用です。Tailscale または信頼できる LAN か確認してください',
+      securityUnconfigured: 'WebDAV は未設定です',
+      securityInvalid: 'WebDAV URL が不正です',
+      encryptionOn: 'エンドツーエンド暗号化は有効です',
+      encryptionOff: 'エンドツーエンド暗号化は無効です。会話タイトルはマスクして送信します',
+      diagSecurity: '通信',
+      diagEncryption: '暗号化',
+      diagTraffic: '今月の通信量',
+      diagCredential: '認証情報の保存先',
+      diagConflict: 'デバイス競合',
+      diagInvalidPeers: '異常なスナップショット',
       clearPassBtn: 'クリア',
       prefsSectionTitle: 'デバイスと環境設定',
       labelSyncDir: '同期フォルダパス (Syncthing / クラウド)',
@@ -839,6 +887,14 @@
     return `${(Number(ratio || 0) * 100).toFixed(1)}%`;
   }
 
+  function fmtBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(2)} GB`;
+    if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${Math.round(n)} B`;
+  }
+
   function calcCacheRate(inputTokens, cacheReadTokens) {
     const inp = Number(inputTokens || 0);
     const cr = Number(cacheReadTokens || 0);
@@ -1032,6 +1088,8 @@
     document.getElementById('ui-label-davpath').textContent = dict.labelDavPath;
     document.getElementById('ui-label-davuser').textContent = dict.labelDavUser;
     document.getElementById('ui-label-davpass').textContent = dict.labelDavPass;
+    const encryptionLabel = document.getElementById('ui-label-dav-encryption');
+    if (encryptionLabel) encryptionLabel.textContent = dict.labelDavEncryption;
     document.getElementById('btn-clear-davpass').textContent = dict.clearPassBtn;
     document.getElementById('ui-prefs-section-title').textContent = dict.prefsSectionTitle;
     document.getElementById('ui-label-devicename').textContent = dict.labelDeviceName;
@@ -2305,6 +2363,64 @@
     }
   }
 
+  function classifyDraftWebDavTransport(rawUrl) {
+    const raw = String(rawUrl || '').trim();
+    if (!raw) return { kind: 'unconfigured', secure: false, warning: false };
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return { kind: 'invalid', secure: false, warning: true };
+    }
+    if (parsed.protocol === 'https:') return { kind: 'https', secure: true, warning: false };
+    if (parsed.protocol !== 'http:') return { kind: 'invalid', secure: false, warning: true };
+    const host = parsed.hostname.toLowerCase();
+    const bareHost = host.replace(/^\[|\]$/g, '');
+    if (bareHost === 'localhost' || bareHost === '127.0.0.1' || bareHost === '::1') {
+      return { kind: 'loopback', secure: false, warning: false };
+    }
+    if (bareHost.endsWith('.ts.net') || bareHost.startsWith('fd7a:115c:a1e0:')) {
+      return { kind: 'tailscale', secure: false, warning: false };
+    }
+    const ipv4 = bareHost.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+    if (ipv4) {
+      const second = Number(ipv4[2]);
+      if (Number(ipv4[1]) === 100 && second >= 64 && second <= 127) {
+        return { kind: 'tailscale', secure: false, warning: false };
+      }
+    }
+    return { kind: 'http', secure: false, warning: true };
+  }
+
+  function updateWebDavSecurityHint(security, encryption) {
+    const hint = document.getElementById('dav-security-hint');
+    if (!hint) return;
+    const dict = t();
+    const kind = security?.kind || 'unconfigured';
+    let text = dict.securityUnconfigured;
+    let cls = 'field-hint';
+    if (kind === 'https') {
+      text = dict.securityHttps;
+      cls += ' ok';
+    } else if (kind === 'loopback') {
+      text = dict.securityLoopback;
+      cls += ' ok';
+    } else if (kind === 'tailscale') {
+      text = dict.securityTailscale;
+      cls += ' ok';
+    } else if (kind === 'invalid') {
+      text = dict.securityInvalid;
+      cls += ' danger';
+    } else if (kind !== 'unconfigured') {
+      text = dict.securityHttp;
+      cls += ' warn';
+    }
+    text += encryption === 'off' ? ` · ${dict.encryptionOff}` : ` · ${dict.encryptionOn}`;
+    hint.className = cls;
+    hint.textContent = text;
+    hint.hidden = false;
+  }
+
   function renderSettings(data, forceReset) {
     const dict = t();
     const settings = data.settings || {};
@@ -2385,6 +2501,15 @@
       davPassHint.hidden = true;
     }
 
+    const encryptionChk = document.getElementById('chk-dav-encryption');
+    if (encryptionChk && (!state.settingsDirty || forceReset)) {
+      encryptionChk.checked = settings.webdav?.encryption !== 'off';
+    }
+    updateWebDavSecurityHint(
+      settings.security,
+      encryptionChk && !encryptionChk.checked ? 'off' : 'auto'
+    );
+
     const activeInSettingsForm =
       document.activeElement &&
       document.getElementById('settings-form')?.contains(document.activeElement);
@@ -2414,6 +2539,61 @@
     }
     if (data.syncStatus?.error) {
       diag.appendChild(el('div', { text: `${dict.diagSyncError}: ${data.syncStatus.error}` }));
+    }
+    if (data.syncStatus?.transport?.kind) {
+      const kind = data.syncStatus.transport.kind;
+      const label =
+        kind === 'https'
+          ? dict.securityHttps
+          : kind === 'loopback'
+            ? dict.securityLoopback
+            : kind === 'tailscale'
+              ? dict.securityTailscale
+              : kind === 'http'
+                ? dict.securityHttp
+                : kind === 'invalid'
+                  ? dict.securityInvalid
+                  : dict.securityUnconfigured;
+      diag.appendChild(el('div', { text: `${dict.diagSecurity}: ${label}` }));
+    }
+    if (data.syncStatus?.encryption) {
+      diag.appendChild(
+        el('div', {
+          text: `${dict.diagEncryption}: ${
+            data.syncStatus.encryption === 'off' ? dict.encryptionOff : dict.encryptionOn
+          }`,
+        })
+      );
+    }
+    if (data.syncStatus?.credentialStore?.kind) {
+      const store = data.syncStatus.credentialStore;
+      diag.appendChild(
+        el('div', {
+          text: `${dict.diagCredential}: ${store.label || store.kind}${store.secure ? '' : ` (${store.warning || ''})`}`,
+        })
+      );
+    }
+    if (data.syncStatus?.traffic) {
+      const t = data.syncStatus.traffic;
+      diag.appendChild(
+        el('div', {
+          text: `${dict.diagTraffic}: ↑ ${fmtBytes(t.bytesOut)} · ↓ ${fmtBytes(t.bytesIn)} (${t.uploadCount || 0}/${t.downloadCount || 0})`,
+        })
+      );
+    }
+    if (data.syncStatus?.deviceConflict) {
+      diag.appendChild(
+        el('div', {
+          text: `${dict.diagConflict}: ${data.syncStatus.deviceConflict.remoteInstanceId || '?'}`,
+        })
+      );
+    }
+    if (data.syncStatus?.invalidPeers?.length) {
+      diag.appendChild(
+        el('div', {
+          text: `${dict.diagInvalidPeers}: ${data.syncStatus.invalidPeers.length}`,
+        })
+      );
     }
     diag.appendChild(el('div', { text: `${dict.diagLastSync}: ${fmtRelative(data.syncStatus?.lastSyncAt)}` }));
     if (data.appVersion || data.nodeVersion) {
@@ -2569,6 +2749,7 @@
         username: document.getElementById('input-dav-user').value.trim(),
         ...(passVal ? { password: passVal } : {}),
         ...(state.clearPassword && !passVal ? { clearPassword: true } : {}),
+        encryption: document.getElementById('chk-dav-encryption')?.checked === false ? 'off' : 'auto',
       },
       deviceName: document.getElementById('input-devicename').value.trim(),
       syncIntervalMs:
@@ -2843,9 +3024,33 @@
         urlEl.value = btn.dataset.davUrl || '';
         const pathEl = document.getElementById('input-dav-path');
         if (!pathEl.value.trim()) pathEl.value = '/agy-sync-dashboard';
+        updateWebDavSecurityHint(
+          classifyDraftWebDavTransport(urlEl.value),
+          document.getElementById('chk-dav-encryption')?.checked === false ? 'off' : 'auto'
+        );
         urlEl.focus();
       });
     });
+
+    const davUrlInputEl = document.getElementById('input-dav-url');
+    if (davUrlInputEl) {
+      davUrlInputEl.addEventListener('input', () => {
+        updateWebDavSecurityHint(
+          classifyDraftWebDavTransport(davUrlInputEl.value),
+          document.getElementById('chk-dav-encryption')?.checked === false ? 'off' : 'auto'
+        );
+      });
+    }
+    const encryptionChkEl = document.getElementById('chk-dav-encryption');
+    if (encryptionChkEl) {
+      encryptionChkEl.addEventListener('change', () => {
+        state.settingsDirty = true;
+        updateWebDavSecurityHint(
+          classifyDraftWebDavTransport(davUrlInputEl?.value || ''),
+          encryptionChkEl.checked ? 'auto' : 'off'
+        );
+      });
+    }
 
     document.getElementById('btn-clear-davpass').addEventListener('click', () => {
       state.settingsDirty = true;

@@ -18,7 +18,7 @@ const HELP = `Usage: node sidecars/dashboard/sync-cli.mjs [options]
   --webdav-url <url>        WebDAV base URL, e.g. http://host/webdav
   --webdav-path <path>      Remote folder (default /agy-sync-dashboard)
   --webdav-user <name>      WebDAV username
-  --webdav-password <pass>  WebDAV password (prefer AG_SYNC_WEBDAV_PASSWORD env)
+  --webdav-password <pass>  Deprecated: prefer AG_SYNC_WEBDAV_PASSWORD env
   --device-name <name>      Display name for this machine
   --interval <seconds>      Background sync interval (3 - 86400)
   --data-dir <path>         Override config/device storage (default: plugin data dir)
@@ -62,6 +62,7 @@ function parseArgs(argv) {
         webdav.username = take(arg, ++i);
         break;
       case '--webdav-password':
+        process.stderr.write('Warning: --webdav-password is visible in shell history; prefer AG_SYNC_WEBDAV_PASSWORD.\n');
         webdav.password = take(arg, ++i);
         break;
       case '--device-name':

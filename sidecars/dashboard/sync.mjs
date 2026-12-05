@@ -19,24 +19,51 @@ import {
   normalizeWebDavConfig,
   redactWebDavConfig,
 } from './webdav.mjs';
+import { SecretStore, buildWebDavSecretRef } from './secrets.mjs';
+import { sanitizePeerSnapshot, sanitizeSnapshotForRemote } from './snapshot-sanitizer.mjs';
+import {
+  decryptSnapshot,
+  encryptSnapshot,
+  generateDeviceKeyPair,
+  isEncryptedEnvelope,
+  publicKeyFingerprint,
+  validatePublicKey,
+} from './e2e.mjs';
+import { describeWebDavTransport } from './transport.mjs';
 
 export const SNAPSHOT_SCHEMA_VERSION = 1;
 export const USAGE_PERIODS = ['5h', 'today', '7d', 'all'];
 export const VALID_SYNC_MODES = ['folder', 'webdav', 'both', 'local-only'];
 export const SUPPORTED_LANGUAGES = ['zh-CN', 'en', 'ja'];
 const DEFAULT_SYNC_INTERVAL_MS = 30_000;
-const DEFAULT_MIN_WEBDAV_INTERVAL_MS = 60_000;
+const DEFAULT_MIN_WEBDAV_INTERVAL_MS = 120_000;
+const DEFAULT_KEEPALIVE_MS = 60 * 60_000;
 const MAX_WEBDAV_COOLDOWN_MS = 600_000;
+const KNOWN_KEYS_FILE = 'webdav-known-keys.json';
 
 export function normalizeLanguage(lang) {
   return SUPPORTED_LANGUAGES.includes(lang) ? lang : 'zh-CN';
 }
 
-async function writeConfigJsonSecure(file, obj) {
+async function writeJsonSecure(file, obj) {
   await fsp.writeFile(file, JSON.stringify(obj, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
   if (process.platform !== 'win32') {
     await fsp.chmod(file, 0o600).catch(() => {});
   }
+}
+
+async function writeConfigJsonSecure(file, obj) {
+  await writeJsonSecure(file, stripRuntimeSecrets(obj));
+}
+
+/**
+ * The plaintext password only lives in memory for the duration of a sync.
+ * Disk copies always keep the keychain reference instead.
+ */
+export function stripRuntimeSecrets(config = {}) {
+  if (!config || typeof config !== 'object') return config;
+  const webdav = config.webdav && typeof config.webdav === 'object' ? { ...config.webdav, password: '' } : config.webdav;
+  return { ...config, webdav };
 }
 
 export function sanitizeSettingsForClient(config = {}) {
@@ -48,12 +75,26 @@ export function sanitizeSettingsForClient(config = {}) {
         : 'local-only',
     syncDir: config.syncDir || '',
     webdav: redactWebDavConfig(config.webdav || {}),
+    security: describeWebDavTransport(config.webdav?.url || ''),
     deviceName: config.deviceName || '',
     language: normalizeLanguage(config.language),
     syncIntervalMs: Number(config.syncIntervalMs || DEFAULT_SYNC_INTERVAL_MS),
     checkUpdatesOnStartup: config.checkUpdatesOnStartup !== false,
     updatedAt: Number(config.updatedAt || 0),
   };
+}
+
+function isValidPrivateKey(privateKeyBase64) {
+  try {
+    const key = crypto.createPrivateKey({
+      key: Buffer.from(String(privateKeyBase64 || ''), 'base64'),
+      format: 'der',
+      type: 'pkcs8',
+    });
+    return key.asymmetricKeyType === 'x25519';
+  } catch {
+    return false;
+  }
 }
 
 function sanitizeSlug(raw) {
@@ -569,13 +610,20 @@ export class SyncManager {
     this.collector = options.collector || new LocalUsageCollector(this.paths);
     this.webdavClient = options.webdavClient || new WebDavSyncClient(options.webdavOptions);
     this.dataDir = options.dataDir || this.paths.pluginDataDir;
+    this.secretStore = options.secretStore || new SecretStore({
+      dir: this.dataDir,
+      kind: options.secretStoreKind,
+    });
     this.configFile = path.join(this.dataDir, 'config.json');
     this.deviceFile = path.join(this.dataDir, 'device.json');
     this.calibrationFile = path.join(this.dataDir, 'quota-calibration.json');
     this.webdavStateFile = path.join(this.dataDir, 'webdav-state.json');
     this.webdavCacheFile = path.join(this.dataDir, 'webdav-peers-cache.json');
+    this.knownKeysFile = path.join(this.dataDir, KNOWN_KEYS_FILE);
     this.remoteMirrorsDir = path.join(this.dataDir, 'remote-mirrors');
     this.mirrorCollectors = new Map();
+    this.knownPeerKeys = null;
+    this.deviceConflict = null;
     this.minWebDavIntervalMs = Math.max(0, Number(options.minWebDavIntervalMs ?? DEFAULT_MIN_WEBDAV_INTERVAL_MS));
     this.lastMerged = null;
     this.lastSyncAt = 0;
@@ -743,6 +791,97 @@ export class SyncManager {
     return out;
   }
 
+  readKnownPeerKeys() {
+    if (this.knownPeerKeys) return this.knownPeerKeys;
+    const raw = readJsonSafe(this.knownKeysFile, null);
+    const map = Object.create(null);
+    if (raw && typeof raw === 'object') {
+      for (const [deviceId, entry] of Object.entries(raw)) {
+        if (!/^[A-Za-z0-9._-]{1,64}$/.test(deviceId)) continue;
+        if (!entry || typeof entry.publicKey !== 'string') continue;
+        if (!validatePublicKey(entry.publicKey)) continue;
+        map[deviceId] = {
+          publicKey: entry.publicKey,
+          instanceId: typeof entry.instanceId === 'string' ? entry.instanceId : '',
+          firstSeenAt: Number(entry.firstSeenAt || 0),
+          updatedAt: Number(entry.updatedAt || 0),
+        };
+      }
+    }
+    this.knownPeerKeys = map;
+    return map;
+  }
+
+  async writeKnownPeerKeys() {
+    await writeJsonSecure(this.knownKeysFile, this.readKnownPeerKeys());
+  }
+
+  async pinPeerKey(deviceId, publicKey, instanceId = '') {
+    const map = this.readKnownPeerKeys();
+    const existing = map[deviceId];
+    if (existing && existing.publicKey === publicKey) return existing;
+    map[deviceId] = {
+      publicKey,
+      instanceId: String(instanceId || ''),
+      firstSeenAt: existing?.firstSeenAt || Date.now(),
+      updatedAt: Date.now(),
+    };
+    await this.writeKnownPeerKeys();
+    return map[deviceId];
+  }
+
+  async hydrateConfigSecrets(config) {
+    const dav = config?.webdav;
+    if (!dav || typeof dav !== 'object') return false;
+    let dirty = false;
+    if (dav.password && !dav.passwordRef) {
+      const ref = buildWebDavSecretRef(dav);
+      const stored = await this.secretStore.set(ref, dav.password);
+      if (stored.ok) {
+        dav.passwordRef = ref;
+        dav.passwordStore = stored.store;
+        dirty = true;
+      }
+    }
+    if (dav.passwordRef) {
+      const secret = await this.secretStore.get(dav.passwordRef);
+      if (typeof secret === 'string' && secret) {
+        dav.password = secret;
+        if (!dav.passwordStore) dav.passwordStore = this.secretStore.describe().kind;
+      } else {
+        // The config was copied from another machine, the OS vault changed, or
+        // the keychain entry was removed. Treat the credential as absent so the
+        // UI asks for it again instead of pretending it is saved.
+        dav.password = '';
+        dav.passwordRef = '';
+        dav.passwordStore = '';
+        dirty = true;
+      }
+    }
+    return dirty;
+  }
+
+  async storeDraftSecret(config, password) {
+    if (!config?.webdav) return { ok: false, store: this.secretStore.describe().kind };
+    const ref = buildWebDavSecretRef(config.webdav);
+    const stored = await this.secretStore.set(ref, password);
+    if (stored.ok) {
+      config.webdav.passwordRef = ref;
+      config.webdav.passwordStore = stored.store;
+      config.webdav.password = password;
+    }
+    return stored;
+  }
+
+  async clearDraftSecret(config) {
+    if (!config?.webdav) return;
+    const ref = config.webdav.passwordRef;
+    if (ref) await this.secretStore.delete(ref);
+    config.webdav.passwordRef = '';
+    config.webdav.password = '';
+    config.webdav.passwordStore = '';
+  }
+
   getWebDavTargetKey(webdavCfg) {
     const norm = normalizeWebDavConfig(webdavCfg || {});
     return `${norm.url}|${norm.remotePath}|${norm.username}`;
@@ -753,6 +892,7 @@ export class SyncManager {
     if (!raw || typeof raw !== 'object' || raw.targetKey !== targetKey) {
       return {
         targetKey,
+        monthKey: '',
         lastSyncAt: 0,
         lastUploadAt: 0,
         lastUploadHash: '',
@@ -760,10 +900,16 @@ export class SyncManager {
         consecutiveRateLimits: 0,
         lastError: '',
         mirrorUploads: {},
+        bytesOut: 0,
+        bytesIn: 0,
+        uploadCount: 0,
+        downloadCount: 0,
+        deviceConflict: null,
       };
     }
     return {
       targetKey,
+      monthKey: typeof raw.monthKey === 'string' ? raw.monthKey : '',
       lastSyncAt: Number(raw.lastSyncAt || 0),
       lastUploadAt: Number(raw.lastUploadAt || 0),
       lastUploadHash: typeof raw.lastUploadHash === 'string' ? raw.lastUploadHash : '',
@@ -771,13 +917,18 @@ export class SyncManager {
       consecutiveRateLimits: Number(raw.consecutiveRateLimits || 0),
       lastError: typeof raw.lastError === 'string' ? raw.lastError : '',
       mirrorUploads: raw.mirrorUploads && typeof raw.mirrorUploads === 'object' ? raw.mirrorUploads : {},
+      bytesOut: Number(raw.bytesOut || 0),
+      bytesIn: Number(raw.bytesIn || 0),
+      uploadCount: Number(raw.uploadCount || 0),
+      downloadCount: Number(raw.downloadCount || 0),
+      deviceConflict: raw.deviceConflict && typeof raw.deviceConflict === 'object' ? raw.deviceConflict : null,
     };
   }
 
   async writeWebDavState(state) {
     try {
       await fsp.mkdir(this.dataDir, { recursive: true });
-      await fsp.writeFile(this.webdavStateFile, JSON.stringify(state, null, 2) + '\n', 'utf8');
+      await writeJsonSecure(this.webdavStateFile, state);
     } catch {
       // ignore non-critical state write error
     }
@@ -786,22 +937,27 @@ export class SyncManager {
   readWebDavPeerCache(targetKey) {
     const raw = readJsonSafe(this.webdavCacheFile, null);
     if (!raw || typeof raw !== 'object' || raw.targetKey !== targetKey) {
-      return { peerSnapshots: [], conflictFiles: [] };
+      return { peerSnapshots: [], conflictFiles: [], versionTags: {} };
     }
     return {
-      peerSnapshots: Array.isArray(raw.peerSnapshots) ? raw.peerSnapshots : [],
+      peerSnapshots: Array.isArray(raw.peerSnapshots)
+        ? raw.peerSnapshots.map((snap) => sanitizePeerSnapshot(snap)).filter(Boolean)
+        : [],
       conflictFiles: Array.isArray(raw.conflictFiles) ? raw.conflictFiles : [],
+      versionTags: raw.versionTags && typeof raw.versionTags === 'object' ? raw.versionTags : {},
     };
   }
 
-  async writeWebDavPeerCache(targetKey, peerSnapshots, conflictFiles) {
+  async writeWebDavPeerCache(targetKey, peerSnapshots, conflictFiles, versionTags = {}) {
     try {
       await fsp.mkdir(this.dataDir, { recursive: true });
-      await fsp.writeFile(
-        this.webdavCacheFile,
-        JSON.stringify({ targetKey, updatedAt: Date.now(), peerSnapshots, conflictFiles }, null, 2) + '\n',
-        'utf8'
-      );
+      await writeJsonSecure(this.webdavCacheFile, {
+        targetKey,
+        updatedAt: Date.now(),
+        peerSnapshots,
+        conflictFiles,
+        versionTags,
+      });
     } catch {
       // ignore non-critical cache write error
     }
@@ -824,18 +980,36 @@ export class SyncManager {
     }
     if (patch.webdav && typeof patch.webdav === 'object') {
       const incoming = patch.webdav;
-      const prevPass = nextConfig.webdav.password || '';
-      const mergedPass =
-        incoming.clearPassword === true
-          ? ''
-          : typeof incoming.password === 'string' && incoming.password.length > 0
-            ? incoming.password
-            : prevPass;
+      const prev = nextConfig.webdav;
+      const nextUrl = typeof incoming.url === 'string' ? incoming.url : prev.url;
+      const nextPath = typeof incoming.remotePath === 'string' ? incoming.remotePath : prev.remotePath;
+      const nextUser = typeof incoming.username === 'string' ? incoming.username : prev.username;
+      const targetChanged = nextUrl !== prev.url || nextPath !== prev.remotePath || nextUser !== prev.username;
+      const incomingPass = typeof incoming.password === 'string' && incoming.password.length > 0 ? incoming.password : '';
+      const clear = incoming.clearPassword === true;
+      let mergedPass = prev.password || '';
+      let passwordRef = prev.passwordRef || '';
+      if (clear) {
+        mergedPass = '';
+        passwordRef = '';
+      } else if (incomingPass) {
+        mergedPass = incomingPass;
+        passwordRef = '';
+      } else if (targetChanged) {
+        // Never send an old credential to a new server/account.
+        mergedPass = '';
+        passwordRef = '';
+      }
+      const encryption =
+        incoming.encryption === 'off' ? 'off' : incoming.encryption === 'auto' ? 'auto' : prev.encryption;
       nextConfig.webdav = normalizeWebDavConfig({
-        url: typeof incoming.url === 'string' ? incoming.url : nextConfig.webdav.url,
-        remotePath: typeof incoming.remotePath === 'string' ? incoming.remotePath : nextConfig.webdav.remotePath,
-        username: typeof incoming.username === 'string' ? incoming.username : nextConfig.webdav.username,
+        url: nextUrl,
+        remotePath: nextPath,
+        username: nextUser,
         password: mergedPass,
+        passwordRef,
+        passwordStore: passwordRef ? prev.passwordStore : '',
+        encryption,
       });
     }
     if (typeof patch.deviceName === 'string' && patch.deviceName.trim()) {
@@ -858,6 +1032,7 @@ export class SyncManager {
     await fsp.mkdir(this.dataDir, { recursive: true });
 
     let device = readJsonSafe(this.deviceFile, null);
+    let deviceDirty = false;
     if (!device?.deviceId) {
       const hostname = os.hostname() || 'host';
       const suffix = crypto.randomBytes(3).toString('hex');
@@ -869,7 +1044,20 @@ export class SyncManager {
         arch: process.arch,
         createdAt: Date.now(),
       };
-      await fsp.writeFile(this.deviceFile, JSON.stringify(device, null, 2) + '\n', 'utf8');
+      deviceDirty = true;
+    }
+    if (!device.instanceId) {
+      device.instanceId = crypto.randomBytes(8).toString('hex');
+      deviceDirty = true;
+    }
+    if (!device.encPrivateKey || !isValidPrivateKey(device.encPrivateKey) || !validatePublicKey(device.encPublicKey)) {
+      const pair = generateDeviceKeyPair();
+      device.encPrivateKey = pair.privateKey;
+      device.encPublicKey = pair.publicKey;
+      deviceDirty = true;
+    }
+    if (deviceDirty) {
+      await writeJsonSecure(this.deviceFile, device);
     }
 
     const candidates = [];
@@ -921,6 +1109,10 @@ export class SyncManager {
       }
     }
 
+    if (await this.hydrateConfigSecrets(config)) {
+      dirty = true;
+    }
+
     if (dirty) {
       await writeConfigJsonSecure(this.configFile, config);
     }
@@ -930,11 +1122,29 @@ export class SyncManager {
 
   async updateSettings(patch = {}) {
     const { device, config, candidates } = await this.ensureIdentityAndConfig();
+    const previousRef = config.webdav?.passwordRef || '';
     const nextConfig = this.mergeConfigDraft(config, patch);
+    const patchDav = patch.webdav && typeof patch.webdav === 'object' ? patch.webdav : null;
+    const nextPassword = typeof patchDav?.password === 'string' ? patchDav.password : '';
+
+    if (patchDav?.clearPassword === true) {
+      await this.clearDraftSecret(nextConfig);
+      if (previousRef && previousRef !== nextConfig.webdav.passwordRef) {
+        await this.secretStore.delete(previousRef).catch(() => {});
+      }
+    } else if (nextPassword) {
+      await this.storeDraftSecret(nextConfig, nextPassword);
+      if (previousRef && previousRef !== nextConfig.webdav.passwordRef) {
+        await this.secretStore.delete(previousRef).catch(() => {});
+      }
+    } else if (previousRef && !nextConfig.webdav.passwordRef) {
+      // URL/username changed without a new secret: never reuse the old one.
+      await this.secretStore.delete(previousRef).catch(() => {});
+    }
 
     if (nextConfig.deviceName !== device.deviceName) {
       device.deviceName = nextConfig.deviceName;
-      await fsp.writeFile(this.deviceFile, JSON.stringify(device, null, 2) + '\n', 'utf8');
+      await writeJsonSecure(this.deviceFile, device);
     }
 
     nextConfig.updatedAt = Date.now();
@@ -983,6 +1193,8 @@ export class SyncManager {
     if (target === 'webdav' || target === 'both') {
       try {
         result.webdav = await this.webdavClient.testConnection(draft.webdav);
+        result.webdav.security = describeWebDavTransport(draft.webdav?.url || '');
+        result.webdav.encryption = draft.webdav?.encryption === 'off' ? 'off' : 'auto';
       } catch (err) {
         result.webdav = { ok: false, error: err?.message || String(err) };
         result.ok = false;
@@ -1030,14 +1242,8 @@ export class SyncManager {
 
       const fullPath = path.join(devicesDir, name);
       const parsed = readJsonSafe(fullPath, null);
-      if (
-        parsed &&
-        parsed.schemaVersion === SNAPSHOT_SCHEMA_VERSION &&
-        typeof parsed.deviceId === 'string' &&
-        parsed.local?.totals
-      ) {
-        peerSnapshots.push(parsed);
-      }
+      const safe = sanitizePeerSnapshot(parsed);
+      if (safe) peerSnapshots.push(safe);
     }
 
     return { peerSnapshots, conflictFiles };
@@ -1072,6 +1278,7 @@ export class SyncManager {
     const mySnapshot = {
       schemaVersion: SNAPSHOT_SCHEMA_VERSION,
       deviceId: device.deviceId,
+      instanceId: device.instanceId,
       deviceName: config.deviceName || device.deviceName,
       hostname: device.hostname || os.hostname(),
       platform: device.platform || process.platform,
@@ -1097,6 +1304,11 @@ export class SyncManager {
     let remoteSnapshotUrl = null;
     let folderOk = false;
     let webdavOk = false;
+    let webdavBytesOut = 0;
+    let webdavBytesIn = 0;
+    const invalidPeers = [];
+    const transport = describeWebDavTransport(config.webdav?.url || '');
+    const encryptionEnabled = config.webdav?.encryption !== 'off';
     const folderPeersById = new Map();
     const webdavPeersById = new Map();
 
@@ -1138,6 +1350,7 @@ export class SyncManager {
     if (useWebDav) {
       const targetKey = this.getWebDavTargetKey(config.webdav);
       const davState = this.readWebDavState(targetKey);
+      this.deviceConflict = davState.deviceConflict || null;
       const nowMs = Date.now();
       const minInterval = Math.max(this.minWebDavIntervalMs, Number(config.syncIntervalMs || DEFAULT_SYNC_INTERVAL_MS));
       const inCooldown = !ignoreWebDavCooldown && davState.cooldownUntil > nowMs;
@@ -1156,18 +1369,159 @@ export class SyncManager {
         webdavOk = true;
       } else {
         try {
+          const listing =
+            typeof this.webdavClient.listRemoteDeviceFiles === 'function'
+              ? await this.webdavClient.listRemoteDeviceFiles(config.webdav)
+              : null;
+          if (listing && typeof this.webdavClient.hydratePeerCache === 'function') {
+            const cachedForHydrate = this.readWebDavPeerCache(targetKey);
+            this.webdavClient.hydratePeerCache(
+              listing.urls,
+              cachedForHydrate.peerSnapshots,
+              cachedForHydrate.versionTags
+            );
+          }
+          let peerKeys = [];
+          if (encryptionEnabled && typeof this.webdavClient.uploadPublicKey === 'function') {
+            try {
+              await this.webdavClient.uploadPublicKey(config.webdav, {
+                deviceId: device.deviceId,
+                publicKey: device.encPublicKey,
+                instanceId: device.instanceId,
+              });
+            } catch (err) {
+              errors.push(`WebDAV public key: ${err?.message || String(err)}`);
+            }
+            if (typeof this.webdavClient.fetchPeerPublicKeys === 'function') {
+              peerKeys = await this.webdavClient.fetchPeerPublicKeys(config.webdav, listing).catch(() => []);
+            }
+          }
+
+          const knownKeys = this.readKnownPeerKeys();
+          const recipients = [{ deviceId: device.deviceId, publicKey: device.encPublicKey }];
+          for (const keyDoc of peerKeys) {
+            if (!keyDoc?.deviceId || keyDoc.deviceId === device.deviceId) continue;
+            const cleanKey = validatePublicKey(keyDoc.publicKey);
+            if (!cleanKey) continue;
+            const pinned = knownKeys[keyDoc.deviceId];
+            if (pinned && pinned.publicKey !== cleanKey) {
+              errors.push(`WebDAV: ${keyDoc.deviceId} public key changed; skipped for encryption`);
+              continue;
+            }
+            if (!pinned) {
+              await this.pinPeerKey(keyDoc.deviceId, cleanKey, keyDoc.instanceId).catch(() => {});
+            }
+            recipients.push({ deviceId: keyDoc.deviceId, publicKey: cleanKey });
+          }
+          const keySetHash = crypto
+            .createHash('sha256')
+            .update(recipients.map((r) => `${r.deviceId}:${publicKeyFingerprint(r.publicKey)}`).sort().join('|'))
+            .digest('hex')
+            .slice(0, 16);
+
+          const encodeSnapshot = async (snapshot) => {
+            const safe = encryptionEnabled
+              ? snapshot
+              : sanitizeSnapshotForRemote(snapshot, { redactTitles: true });
+            if (encryptionEnabled) {
+              try {
+                const envelope = encryptSnapshot(safe, {
+                  senderId: device.deviceId,
+                  privateKey: device.encPrivateKey,
+                  publicKey: device.encPublicKey,
+                  instanceId: device.instanceId,
+                  recipients,
+                });
+                return {
+                  payload: JSON.stringify(envelope, null, 2) + '\n',
+                  hash: `${computeSnapshotContentHash(safe)}:${keySetHash}`,
+                  encrypted: true,
+                };
+              } catch (err) {
+                errors.push(`E2E encrypt: ${err?.message || String(err)}; fell back to redacted plaintext`);
+              }
+            }
+            const redacted = sanitizeSnapshotForRemote(snapshot, { redactTitles: true });
+            return {
+              payload: JSON.stringify(redacted, null, 2) + '\n',
+              hash: computeSnapshotContentHash(redacted),
+              encrypted: false,
+            };
+          };
+
+          const decodeSnapshot = async (raw, entry) => {
+            if (isEncryptedEnvelope(raw)) {
+              const senderId = String(raw.sender?.deviceId || '');
+              if (!senderId) return null;
+              if (senderId === device.deviceId && raw.sender.publicKey !== device.encPublicKey) {
+                errors.push('WebDAV: snapshot claims this device with a different public key; rejected');
+                return null;
+              }
+              const pinned = this.readKnownPeerKeys()[senderId];
+              if (pinned && pinned.publicKey !== raw.sender.publicKey) {
+                errors.push(`WebDAV: ${senderId} public key changed; snapshot rejected`);
+                return null;
+              }
+              if (!pinned) {
+                await this.pinPeerKey(senderId, raw.sender.publicKey, raw.sender.instanceId).catch(() => {});
+              }
+              try {
+                const snap = decryptSnapshot(raw, {
+                  recipientId: device.deviceId,
+                  privateKey: device.encPrivateKey,
+                  knownSenderPublicKey: pinned?.publicKey || '',
+                });
+                return sanitizePeerSnapshot(snap);
+              } catch (err) {
+                if (err?.code === 'not-recipient') return undefined;
+                errors.push(`WebDAV decrypt ${entry?.name || ''}: ${err?.message || String(err)}`);
+                return null;
+              }
+            }
+            return sanitizePeerSnapshot(raw);
+          };
+
+          const onPreconditionFailed = async ({ targetUrl }) => {
+            const remote = await this.webdavClient.fetchSnapshotAt(config.webdav, targetUrl, { decodeSnapshot });
+            if (!remote.ok) {
+              errors.push(`WebDAV: write conflict on ${device.deviceId}; remote snapshot could not be verified`);
+              return { skip: true };
+            }
+            const remoteInstance = remote.snapshot?.instanceId || '';
+            if (remoteInstance && remoteInstance !== device.instanceId) {
+              this.deviceConflict = {
+                at: Date.now(),
+                deviceId: device.deviceId,
+                remoteInstanceId: remoteInstance,
+              };
+              errors.push(`WebDAV: device ID ${device.deviceId} is used by another instance; upload skipped`);
+              return { skip: true };
+            }
+            return { retry: true, etag: remote.etag };
+          };
+
           const uploadRes = await this.webdavClient.uploadSnapshot(config.webdav, mySnapshot, {
             lastUploadHash: davState.lastUploadHash,
             lastUploadAt: davState.lastUploadAt,
             forceUpload: false,
+            keepaliveMs: DEFAULT_KEEPALIVE_MS,
+            encodeSnapshot,
+            onPreconditionFailed,
           });
           remoteSnapshotUrl = typeof uploadRes === 'string' ? uploadRes : uploadRes?.url || null;
-          const res = await this.webdavClient.fetchPeerSnapshots(config.webdav, mySnapshot.deviceId);
+          webdavBytesOut += Number(uploadRes?.bytes || 0);
+
+          const res = await this.webdavClient.fetchPeerSnapshots(config.webdav, mySnapshot.deviceId, {
+            listing,
+            decodeSnapshot,
+          });
           res.peerSnapshots.forEach((p) => {
             webdavPeersById.set(p.deviceId, p);
             addPeer(p);
           });
           conflictFiles.push(...res.conflictFiles);
+          invalidPeers.push(...(res.invalidPeers || []));
+          webdavBytesIn += Number(res.bytesIn || 0);
 
           const nextMirrorUploads = { ...(davState.mirrorUploads || {}) };
           for (const m of mirrors) {
@@ -1181,9 +1535,12 @@ export class SyncManager {
                 lastUploadHash: prevUp.lastUploadHash || '',
                 lastUploadAt: Number(prevUp.lastUploadAt || 0),
                 forceUpload: false,
+                keepaliveMs: DEFAULT_KEEPALIVE_MS,
+                encodeSnapshot,
               })
               .catch(() => null);
             if (mUploadRes) {
+              webdavBytesOut += Number(mUploadRes.bytes || 0);
               nextMirrorUploads[devId] = {
                 lastUploadAt: !mUploadRes.skipped ? Date.now() : Number(prevUp.lastUploadAt || 0),
                 lastUploadHash: mUploadRes.hash || prevUp.lastUploadHash || '',
@@ -1192,10 +1549,16 @@ export class SyncManager {
           }
 
           webdavOk = true;
+          if (!uploadRes?.conflict && !(uploadRes?.skipped && this.deviceConflict)) {
+            this.deviceConflict = null;
+          }
 
-          await this.writeWebDavPeerCache(targetKey, res.peerSnapshots, res.conflictFiles);
+          const monthKey = new Date().toISOString().slice(0, 7);
+          const sameMonth = davState.monthKey === monthKey;
+          await this.writeWebDavPeerCache(targetKey, res.peerSnapshots, res.conflictFiles, res.versionTags);
           await this.writeWebDavState({
             targetKey,
+            monthKey,
             lastSyncAt: Date.now(),
             lastUploadAt: uploadRes && !uploadRes.skipped ? Date.now() : davState.lastUploadAt,
             lastUploadHash: uploadRes?.hash || davState.lastUploadHash,
@@ -1203,6 +1566,11 @@ export class SyncManager {
             consecutiveRateLimits: 0,
             lastError: '',
             mirrorUploads: nextMirrorUploads,
+            bytesOut: (sameMonth ? Number(davState.bytesOut || 0) : 0) + webdavBytesOut,
+            bytesIn: (sameMonth ? Number(davState.bytesIn || 0) : 0) + webdavBytesIn,
+            uploadCount: (sameMonth ? Number(davState.uploadCount || 0) : 0) + (uploadRes && !uploadRes.skipped ? 1 : 0),
+            downloadCount: (sameMonth ? Number(davState.downloadCount || 0) : 0) + (res.peerSnapshots.length || 0),
+            deviceConflict: this.deviceConflict,
           });
         } catch (err) {
           const cached = this.readWebDavPeerCache(targetKey);
@@ -1212,10 +1580,11 @@ export class SyncManager {
           const msg = err?.message || String(err);
           if (err?.isRateLimit) {
             const nextCount = (davState.consecutiveRateLimits || 0) + 1;
-            const backoffMs =
+            const baseBackoff =
               err.retryAfterMs && err.retryAfterMs > 0
                 ? err.retryAfterMs
                 : Math.min(MAX_WEBDAV_COOLDOWN_MS, 60_000 * 2 ** Math.min(nextCount - 1, 3));
+            const backoffMs = Math.max(1000, Math.round(baseBackoff * (0.8 + Math.random() * 0.4)));
             await this.writeWebDavState({
               ...davState,
               targetKey,
@@ -1259,6 +1628,11 @@ export class SyncManager {
 
     const syncError = errors.length ? errors.join(' | ') : null;
     const merged = mergeDeviceSnapshots(Array.from(byId.values()), mySnapshot.deviceId);
+    const finalDavState = useWebDav ? this.readWebDavState(this.getWebDavTargetKey(config.webdav)) : null;
+    const invalidPeerMap = new Map();
+    for (const entry of invalidPeers) {
+      if (entry?.name) invalidPeerMap.set(entry.name, entry.reason || 'invalid');
+    }
     this.lastSyncAt = Date.now();
     this.lastSyncStatus = {
       ok: syncMode !== 'sync-error' && !syncError,
@@ -1270,6 +1644,20 @@ export class SyncManager {
       remoteSnapshotUrl,
       error: syncError,
       conflictFiles: [...new Set(conflictFiles)],
+      invalidPeers: Array.from(invalidPeerMap.values()),
+      deviceConflict: this.deviceConflict,
+      transport,
+      encryption: useWebDav ? (encryptionEnabled ? 'auto' : 'off') : null,
+      credentialStore: this.secretStore.describe(),
+      traffic: finalDavState
+        ? {
+            monthKey: finalDavState.monthKey,
+            bytesOut: finalDavState.bytesOut,
+            bytesIn: finalDavState.bytesIn,
+            uploadCount: finalDavState.uploadCount,
+            downloadCount: finalDavState.downloadCount,
+          }
+        : null,
       lastSyncAt: this.lastSyncAt,
     };
 

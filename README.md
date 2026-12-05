@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | [English](README.en.md) | [日本語](README.ja.md)
 
-原生 Antigravity 右侧辅助栏插件：以只读模式读取本机 `~/.gemini/antigravity` SQLite 对话数据库与本地 `language_server` RPC 配额，通过 **Syncthing / 网盘共享文件夹** 或 **WebDAV（坚果云 / Alist / Nextcloud 等）** 在多台个人设备之间安全交换各自快照，按 **多设备累加合并（今日 / 14 天趋势 / 历史总计 / 模型 / 最近对话 / 5h 与周配额余量预测）** 展示用量，并内置支持中/英/日三语的可视化配置页面。
+原生 Antigravity 右侧辅助栏插件：以只读模式读取本机 `~/.gemini/antigravity` SQLite 对话数据库与本地 `language_server` RPC 配额，通过 **Syncthing / 网盘共享文件夹** 或 **WebDAV（坚果云 / Alist / Nextcloud 等）** 在多台个人设备之间交换各自快照；WebDAV 默认使用零配置端到端加密（X25519 + AES-256-GCM），按 **多设备累加合并（今日 / 14 天趋势 / 历史总计 / 模型 / 最近对话 / 5h 与周配额余量预测）** 展示用量，并内置支持中/英/日三语的可视化配置页面。
 
 ## 核心特性
 
@@ -110,6 +110,15 @@ node manage.mjs status
    - **WebDAV 模式**（如坚果云、Alist、Nextcloud）：切换为 `WebDAV` 或 `目录 + WebDAV`，填写或点击模板填入服务器地址、子目录（默认 `/agy-sync-dashboard`）、用户名与应用密码，点击 **测试连接** 验证后再保存（后续修改其他配置时密码框留空即可保留原密码）。
 3. 等待其他设备的 `<deviceId>.json` 同步到达后，点击右上角 **同步** 或等待自动刷新，即可在 **总览 / 设备 / 模型** 查看多设备合并数据。
 
+### 安全与隐私（WebDAV）
+
+- **默认端到端加密**：每台设备首次启动自动生成 X25519 密钥对，公钥写入 `devices/<deviceId>.pub`，快照用 AES-256-GCM 加密并只对已知设备公钥封装内容密钥。服务端只能看到文件名、大小和时间；私钥保存在本机 `device.json`（0600），不会上传。无需填写口令或重新配置。
+- **平滑迁移**：升级前已存在的明文快照仍可读取；升级后各设备第一次同步会生成密钥并改写自己的快照。所有设备升级后加密生效，旧版本客户端仍可写明文（新版本兼容读取），建议尽快全部升级。不会重置 `deviceId`、远端目录或历史记录。
+- **信任模型**：公钥首次出现时 TOFU 固定，之后变更会拒绝并向面板报告；如需重新配对，删除本机 `webdav-known-keys.json` 后再同步。它不能防御首次连接即被恶意服务端替换公钥的场景；对服务端完全不可信时，请额外核对公钥指纹或改用自建 HTTPS。
+- **凭据存储**：WebDAV 密码自动迁移到 Windows DPAPI / macOS Keychain / Linux Secret Service；不可用时回退到 `secrets.json`（0600）并在设置页提示。`config.json` 不再保存明文密码。
+- **HTTP 仅提示**：`http://` 仍可用，但设置页和诊断区会显示“未启用 TLS”提示；建议使用 HTTPS 或 Tailscale。关闭“端到端加密”开关后，会话标题会在上传前脱敏为 `ref-xxxxxxxx`。
+- **流量**：默认 WebDAV 最小同步间隔 120 秒、无变化时最多每 60 分钟保活一次；设置页诊断区显示本月上传/下载估算。需要更低流量可在设置中把刷新周期调大。
+
 ---
 
 ## 远程工作站 / 无头设备采集（可选）
@@ -185,8 +194,11 @@ node manage.mjs uninstall --purge-data
 - **插件安装路径**：`~/.gemini/config/plugins/agy-sync-dashboard/`
 - **宿主插件开关**：`~/.gemini/config/config.json` 中的 `plugins["agy-sync-dashboard"]`
 - **本机配置与设备标识**：`~/.gemini/antigravity/sidecar_data/agy-sync-dashboard/dashboard/data/`
-  - `device.json`：首次生成的永久 `deviceId`（例如 `desktop-a1b2c3`，修改显示名不变更 ID）
-  - `config.json`：`syncMode`、`syncDir`、`webdav`、`deviceName`、`language`（`zh-CN` / `en` / `ja`）、`syncIntervalMs`
+  - `device.json`：永久 `deviceId`、`instanceId` 与本机端到端加密密钥对（0600，私钥不要外传；修改显示名不变更 ID）
+  - `config.json`：`syncMode`、`syncDir`、`webdav`（只含 `passwordRef`，不含明文密码）、`deviceName`、`language`（`zh-CN` / `en` / `ja`）、`syncIntervalMs`
+  - `secrets.json`：仅当系统凭据库不可用时的 0600 回退存储；正常路径不生成
+  - `webdav-known-keys.json`：已配对设备的公钥固定（TOFU），删除后可重新配对
+  - `webdav-peers-cache.json`：远端快照缓存（含解密后的数据，0600）
   - `quota-calibration.json`：配额容量自适应校准缓存
 - **跨设备同步数据**：`<syncDir>/devices/<deviceId>.json`（或 WebDAV `<remotePath>/devices/<deviceId>.json`）
 
