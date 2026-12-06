@@ -10,7 +10,7 @@
 #
 # Usage:
 #   ./scripts/install-remote-collector.sh --device-name GPU-Workstation \
-#       --webdav-url http://198.51.100.10/webdav --webdav-path /agy-sync-dashboard \
+#       --webdav-url https://dav.example.com/webdav --webdav-path /agy-sync-dashboard \
 #       --webdav-user <username>
 #
 # Run with --help for all options.
@@ -40,7 +40,7 @@ Usage: install-remote-collector.sh [options]
   --device-name <name>    Display name in the dashboard (default: hostname)
   --sync-mode <mode>      webdav | folder | both (default: webdav)
   --sync-dir <path>       Shared folder to publish into (when --sync-mode folder/both)
-  --webdav-url <url>      WebDAV base URL, e.g. http://198.51.100.10/webdav
+  --webdav-url <url>      WebDAV base URL, e.g. https://dav.example.com/webdav
   --webdav-path <path>    Remote folder (default: /agy-sync-dashboard)
   --webdav-user <name>    WebDAV username
   --every <minutes>       Sync interval in minutes (default: 10, minimum: 1)
