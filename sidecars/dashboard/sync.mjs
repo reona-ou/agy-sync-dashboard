@@ -627,6 +627,8 @@ export class SyncManager {
     this.minWebDavIntervalMs = Math.max(0, Number(options.minWebDavIntervalMs ?? DEFAULT_MIN_WEBDAV_INTERVAL_MS));
     this.lastMerged = null;
     this.lastSyncAt = 0;
+    this.credentialError = '';
+    this.orphanProbeRef = '';
     this.lastSyncStatus = { ok: false, mode: 'local-only', error: null, conflictFiles: [] };
   }
 
@@ -843,15 +845,38 @@ export class SyncManager {
         dirty = true;
       }
     }
+    this.credentialError = '';
+    if (!dav.passwordRef && !dav.password && dav.url && dav.username) {
+      // Self-heal an orphaned credential: older builds could erase passwordRef
+      // while leaving the vault entry behind, which made the panel ask for the
+      // password again even though it was still stored. Adopt it back.
+      const candidateRef = buildWebDavSecretRef(dav);
+      if (this.orphanProbeRef !== candidateRef) {
+        this.orphanProbeRef = candidateRef;
+        const orphan = await this.secretStore.getDetailed(candidateRef);
+        if (orphan.status === 'ok' && orphan.value) {
+          dav.password = orphan.value;
+          dav.passwordRef = candidateRef;
+          dav.passwordStore = this.secretStore.describe().kind;
+          dirty = true;
+        }
+      }
+    }
     if (dav.passwordRef) {
-      const secret = await this.secretStore.get(dav.passwordRef);
-      if (typeof secret === 'string' && secret) {
-        dav.password = secret;
+      const lookup = await this.secretStore.getDetailed(dav.passwordRef);
+      if (lookup.status === 'ok' && lookup.value) {
+        dav.password = lookup.value;
         if (!dav.passwordStore) dav.passwordStore = this.secretStore.describe().kind;
+      } else if (lookup.status === 'error') {
+        // The vault is momentarily unreadable (DPAPI slow/busy, locked keychain,
+        // SSH session without a Secret Service bus). Keep passwordRef intact —
+        // erasing it here would force the user to retype a password that is
+        // still stored and would leave an orphaned entry behind forever.
+        dav.password = '';
+        this.credentialError = lookup.error || 'credential store unavailable';
       } else {
-        // The config was copied from another machine, the OS vault changed, or
-        // the keychain entry was removed. Treat the credential as absent so the
-        // UI asks for it again instead of pretending it is saved.
+        // Definitively absent: the config was copied from another machine, the
+        // OS vault rotated, or the entry was removed. Ask for it again.
         dav.password = '';
         dav.passwordRef = '';
         dav.passwordStore = '';
@@ -1649,6 +1674,7 @@ export class SyncManager {
       transport,
       encryption: useWebDav ? (encryptionEnabled ? 'auto' : 'off') : null,
       credentialStore: this.secretStore.describe(),
+      credentialError: this.credentialError || '',
       traffic: finalDavState
         ? {
             monthKey: finalDavState.monthKey,

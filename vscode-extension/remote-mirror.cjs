@@ -894,6 +894,12 @@ function normalizeRemoteWebDavConfig(raw = {}) {
     remotePath,
     username: String(raw?.username || '').trim(),
     password: typeof raw?.password === 'string' ? raw.password : '',
+    // The remote sidecar strips the plaintext password from its own config.json
+    // and keeps only a vault reference. Dropping these fields here made every
+    // settings save look like "no password saved" on the remote host.
+    passwordRef: String(raw?.passwordRef || '').trim(),
+    passwordStore: String(raw?.passwordStore || '').trim(),
+    encryption: raw?.encryption === 'off' ? 'off' : 'auto',
   };
 }
 
@@ -903,7 +909,8 @@ function redactRemoteWebDavConfig(raw = {}) {
     url: norm.url,
     remotePath: norm.remotePath,
     username: norm.username,
-    hasPassword: Boolean(norm.password),
+    hasPassword: Boolean(norm.password || norm.passwordRef),
+    passwordStore: norm.passwordStore,
   };
 }
 
@@ -984,17 +991,43 @@ function mergeRemoteConfigDraft(baseConfig = {}, patch = {}, fallbackName = '') 
   }
   if (patch?.webdav && typeof patch.webdav === 'object') {
     const inc = patch.webdav;
-    const mergedPass =
-      inc.clearPassword === true
-        ? ''
-        : typeof inc.password === 'string' && inc.password.length > 0
-          ? inc.password
-          : curWebDav.password;
-    next.webdav = normalizeRemoteWebDavConfig({
+    const targetNext = normalizeRemoteWebDavConfig({
       url: typeof inc.url === 'string' ? inc.url : curWebDav.url,
       remotePath: typeof inc.remotePath === 'string' ? inc.remotePath : curWebDav.remotePath,
       username: typeof inc.username === 'string' ? inc.username : curWebDav.username,
-      password: mergedPass,
+    });
+    const targetChanged =
+      targetNext.url !== curWebDav.url ||
+      targetNext.remotePath !== curWebDav.remotePath ||
+      targetNext.username !== curWebDav.username;
+    const incomingPass = typeof inc.password === 'string' && inc.password.length > 0 ? inc.password : '';
+    let password = curWebDav.password;
+    let passwordRef = curWebDav.passwordRef;
+    let passwordStore = curWebDav.passwordStore;
+    if (inc.clearPassword === true) {
+      password = '';
+      passwordRef = '';
+      passwordStore = '';
+    } else if (incomingPass) {
+      // A freshly typed password must be re-stored by the remote sidecar, so the
+      // stale reference has to go — otherwise it would shadow the new value.
+      password = incomingPass;
+      passwordRef = '';
+      passwordStore = '';
+    } else if (targetChanged) {
+      // Never send an old credential to a new server/account.
+      password = '';
+      passwordRef = '';
+      passwordStore = '';
+    }
+    next.webdav = normalizeRemoteWebDavConfig({
+      url: targetNext.url,
+      remotePath: targetNext.remotePath,
+      username: targetNext.username,
+      password,
+      passwordRef,
+      passwordStore,
+      encryption: inc.encryption === 'off' ? 'off' : inc.encryption === 'auto' ? 'auto' : curWebDav.encryption,
     });
   }
   if (typeof patch?.deviceName === 'string' && patch.deviceName.trim()) {

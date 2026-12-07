@@ -112,7 +112,7 @@ node manage.mjs status
 
 - **Zero-config E2E encryption**: each device generates an X25519 key pair on first launch, publishes its public key to `devices/<deviceId>.pub`, and encrypts snapshots with AES-256-GCM for known peers. The server only sees file names, sizes, and timestamps. The private key stays in local `device.json` (0600); no passphrase or reconfiguration is required.
 - **In-place migration**: existing plaintext snapshots remain readable. Each upgraded device rewrites its own snapshot on the first sync; all devices must update to read encrypted files. `deviceId`, remote path, and history are preserved.
-- **Credentials**: the WebDAV password migrates to Windows DPAPI / macOS Keychain / Linux Secret Service (0600 file fallback) and is removed from `config.json`.
+- **Credentials**: the WebDAV password migrates to Windows DPAPI / macOS Keychain / Linux Secret Service (0600 file fallback) and is removed from `config.json`. A temporary vault read failure keeps `passwordRef` intact and reports it in the diagnostics pane; if an older build erased the reference while the secret survived, startup re-adopts it from `url|path|user`.
 - **HTTP is a warning, not a block**: prefer HTTPS or Tailscale. Turning encryption off redacts conversation titles to `ref-xxxxxxxx` before upload.
 - **TOFU caveat**: first-seen peer public keys are pinned; a changed key is rejected and reported. Delete `webdav-known-keys.json` to re-pair. This does not protect against a malicious server that substitutes keys on first contact.
 

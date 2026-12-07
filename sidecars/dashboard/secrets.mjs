@@ -26,6 +26,15 @@ $p = [Security.Cryptography.ProtectedData]::Unprotect($b, $null, [Security.Crypt
 
 let cachedKind = null;
 
+/**
+ * DPAPI round-trips through powershell.exe. A cold start costs ~1.3 s on an idle
+ * box, but a machine that is busy booting, indexing or accepting an SSH session
+ * can blow through a short budget — and a timeout must never be mistaken for
+ * "the user never saved a password".
+ */
+const DPAPI_TIMEOUT_MS = 12_000;
+const STORE_TIMEOUT_MS = 8_000;
+
 function runProcess(command, args, input, timeoutMs = 6000) {
   return new Promise((resolve, reject) => {
     let child;
@@ -163,7 +172,8 @@ export class SecretStore {
     return runProcess(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PS_PROTECT],
-      value
+      value,
+      DPAPI_TIMEOUT_MS
     );
   }
 
@@ -171,16 +181,37 @@ export class SecretStore {
     return runProcess(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PS_UNPROTECT],
-      blob
+      blob,
+      DPAPI_TIMEOUT_MS
     );
   }
 
-  async _keychainGet(ref) {
+  /**
+   * Return `{ status, value, error }` where status is one of:
+   * - `ok`      the secret was read
+   * - `missing` the store definitively has no entry for this reference
+   * - `error`   the store could not be read right now (locked, busy, no session)
+   *
+   * Callers must not treat `error` as `missing`: dropping a credential reference
+   * because the keychain was momentarily unavailable forces the user to retype a
+   * password that is still safely stored.
+   */
+  async _keychainLookup(ref) {
     try {
-      const out = await runProcess('security', ['find-generic-password', '-a', ref, '-s', SERVICE, '-w']);
-      return out.replace(/\r?\n$/, '');
-    } catch {
-      return null;
+      const out = await runProcess(
+        'security',
+        ['find-generic-password', '-a', ref, '-s', SERVICE, '-w'],
+        undefined,
+        STORE_TIMEOUT_MS
+      );
+      const value = out.replace(/\r?\n$/, '');
+      return value ? { status: 'ok', value } : { status: 'missing', value: null };
+    } catch (err) {
+      const message = String(err?.message || err);
+      if (/could not be found|specified item|errSecItemNotFound|-25300/i.test(message)) {
+        return { status: 'missing', value: null };
+      }
+      return { status: 'error', value: null, error: message };
     }
   }
 
@@ -192,12 +223,21 @@ export class SecretStore {
     await runProcess('security', ['delete-generic-password', '-a', ref, '-s', SERVICE]).catch(() => {});
   }
 
-  async _secretServiceGet(ref) {
+  async _secretServiceLookup(ref) {
     try {
-      const out = await runProcess('secret-tool', ['lookup', 'service', SERVICE, 'account', ref]);
-      return out.replace(/\r?\n$/, '');
-    } catch {
-      return null;
+      const out = await runProcess(
+        'secret-tool',
+        ['lookup', 'service', SERVICE, 'account', ref],
+        undefined,
+        STORE_TIMEOUT_MS
+      );
+      const value = out.replace(/\r?\n$/, '');
+      return value ? { status: 'ok', value } : { status: 'missing', value: null };
+    } catch (err) {
+      const message = String(err?.message || err).trim();
+      // `secret-tool lookup` exits 1 with no output when the key is absent.
+      if (!message) return { status: 'missing', value: null };
+      return { status: 'error', value: null, error: message };
     }
   }
 
@@ -213,21 +253,25 @@ export class SecretStore {
     await runProcess('secret-tool', ['clear', 'service', SERVICE, 'account', ref]).catch(() => {});
   }
 
-  async _getFromFile(ref) {
+  async _fileLookup(ref) {
     const doc = await this._readDoc();
     const entry = doc.entries[ref];
-    if (!entry || typeof entry.data !== 'string') return null;
+    if (!entry || typeof entry.data !== 'string') return { status: 'missing', value: null };
     if (entry.store === 'dpapi') {
+      // A Windows blob cannot be unwrapped on another OS. That is a permanent
+      // mismatch (config copied between machines), not a transient failure.
+      if (process.platform !== 'win32') return { status: 'missing', value: null };
       try {
-        return await this._dpapiUnprotect(entry.data);
-      } catch {
-        return null;
+        return { status: 'ok', value: await this._dpapiUnprotect(entry.data) };
+      } catch (err) {
+        return { status: 'error', value: null, error: `DPAPI unprotect failed: ${err?.message || err}` };
       }
     }
     try {
-      return Buffer.from(entry.data, 'base64').toString('utf8');
-    } catch {
-      return null;
+      const value = Buffer.from(entry.data, 'base64').toString('utf8');
+      return value ? { status: 'ok', value } : { status: 'missing', value: null };
+    } catch (err) {
+      return { status: 'error', value: null, error: `Secret decode failed: ${err?.message || err}` };
     }
   }
 
@@ -244,34 +288,39 @@ export class SecretStore {
     await this._writeDoc(doc);
   }
 
-  async get(ref) {
-    if (!ref) return null;
-    if (this.cache.has(ref)) return this.cache.get(ref);
+  async getDetailed(ref) {
+    if (!ref) return { status: 'missing', value: null };
+    if (this.cache.has(ref)) return { status: 'ok', value: this.cache.get(ref) };
 
-    let value = null;
-    if (this.kind === 'dpapi') {
-      value = await this._getFromFile(ref);
-      if (value == null) {
-        const doc = await this._readDoc();
-        const entry = doc.entries[ref];
-        if (entry?.store === 'file' && typeof entry.data === 'string') {
-          try {
-            value = Buffer.from(entry.data, 'base64').toString('utf8');
-          } catch {}
-        }
-      }
-    } else if (this.kind === 'keychain') {
-      value = await this._keychainGet(ref);
-      if (value == null) value = await this._getFromFile(ref);
-    } else if (this.kind === 'secret-service') {
-      value = await this._secretServiceGet(ref);
-      if (value == null) value = await this._getFromFile(ref);
-    } else {
-      value = await this._getFromFile(ref);
+    let primary;
+    if (this.kind === 'keychain') primary = await this._keychainLookup(ref);
+    else if (this.kind === 'secret-service') primary = await this._secretServiceLookup(ref);
+    else primary = await this._fileLookup(ref);
+
+    if (primary.status === 'ok') {
+      this.cache.set(ref, primary.value);
+      return primary;
     }
 
-    if (typeof value === 'string') this.cache.set(ref, value);
-    return value;
+    // The OS vault is authoritative, but a previously migrated entry may still
+    // live in secrets.json (store downgraded mid-flight). Try it as a fallback.
+    let fallback = null;
+    if (this.kind === 'keychain' || this.kind === 'secret-service') {
+      fallback = await this._fileLookup(ref);
+      if (fallback.status === 'ok') {
+        this.cache.set(ref, fallback.value);
+        return fallback;
+      }
+    }
+
+    if (primary.status === 'error') return primary;
+    if (fallback?.status === 'error') return fallback;
+    return { status: 'missing', value: null };
+  }
+
+  async get(ref) {
+    const result = await this.getDetailed(ref);
+    return result.status === 'ok' ? result.value : null;
   }
 
   async set(ref, value) {

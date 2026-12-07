@@ -796,3 +796,129 @@ test('remote-mirror discovers remote daemon hub_*.json, skips dead PIDs, forward
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('remote settings keep the vault reference the remote sidecar wrote instead of asking again', async () => {
+  const { getRemoteDeviceSettings, updateRemoteDeviceSettings } = require('../vscode-extension/remote-mirror.cjs');
+
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-remote-cred-'));
+  const remoteDiskRoot = path.join(tmpRoot, 'remote-fs');
+  const localDataDir = path.join(tmpRoot, 'local-data');
+  const remoteHome = '/home/user';
+  const remoteDataDir = path.join(remoteDiskRoot, 'home', 'user', '.gemini', 'antigravity', 'sidecar_data', 'agy-sync-dashboard', 'dashboard', 'data');
+  const deviceId = 'labnode-abc123';
+
+  try {
+    await fs.mkdir(remoteDataDir, { recursive: true });
+    // Shape written by the remote sidecar: plaintext stripped, reference kept.
+    await fs.writeFile(
+      path.join(remoteDataDir, 'device.json'),
+      JSON.stringify({ deviceId, deviceName: 'LabNode', hostname: 'lab-node', platform: 'linux', arch: 'x64' }, null, 2),
+      'utf8'
+    );
+    await fs.writeFile(
+      path.join(remoteDataDir, 'config.json'),
+      JSON.stringify(
+        {
+          syncMode: 'webdav',
+          syncDir: '',
+          deviceName: 'LabNode',
+          language: 'zh-CN',
+          syncIntervalMs: 600_000,
+          webdav: {
+            url: 'http://198.51.100.10/webdav',
+            remotePath: '/agy-sync-dashboard',
+            username: 'user',
+            password: '',
+            passwordRef: 'webdav:deadbeefdeadbeefdead',
+            passwordStore: 'secret-service',
+            encryption: 'auto',
+          },
+          updatedAt: 1,
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    await fs.mkdir(path.join(localDataDir, 'remote-mirrors', deviceId), { recursive: true });
+    await fs.writeFile(
+      path.join(localDataDir, 'remote-mirrors', deviceId, 'meta.json'),
+      JSON.stringify({ deviceId, deviceName: 'LabNode', authority: 'ssh-remote+lab-node', remoteHome }, null, 2),
+      'utf8'
+    );
+
+    const mapRemoteToDisk = (uri) => path.join(remoteDiskRoot, ...String(uri.path || '/').split('/').filter(Boolean));
+    const fakeVscode = {
+      env: { remoteName: 'ssh-remote', extensionKind: 1 },
+      Uri: {
+        from({ scheme, authority, path: p }) {
+          return { scheme, authority, path: p };
+        },
+      },
+      workspace: {
+        workspaceFolders: [{ uri: { scheme: 'vscode-remote', authority: 'ssh-remote+lab-node', path: '/home/user/agents' } }],
+        fs: {
+          async stat(uri) {
+            const st = await fs.stat(mapRemoteToDisk(uri));
+            return { type: st.isDirectory() ? 2 : 1, mtime: Math.floor(st.mtimeMs), size: st.size };
+          },
+          async readDirectory(uri) {
+            const entries = await fs.readdir(mapRemoteToDisk(uri), { withFileTypes: true });
+            return entries.map((e) => [e.name, e.isDirectory() ? 2 : 1]);
+          },
+          async readFile(uri) {
+            return fs.readFile(mapRemoteToDisk(uri));
+          },
+          async createDirectory(uri) {
+            await fs.mkdir(mapRemoteToDisk(uri), { recursive: true });
+          },
+          async writeFile(uri, buf) {
+            await fs.writeFile(mapRemoteToDisk(uri), buf);
+          },
+          async delete(uri) {
+            await fs.unlink(mapRemoteToDisk(uri));
+          },
+        },
+      },
+    };
+    const readRemoteConfig = async () =>
+      JSON.parse(await fs.readFile(path.join(remoteDataDir, 'config.json'), 'utf8'));
+
+    const initial = await getRemoteDeviceSettings(fakeVscode, localDataDir, deviceId);
+    assert.equal(initial.ok, true);
+    assert.equal(initial.settings.webdav.hasPassword, true, 'a vault reference is a saved password');
+    assert.equal(initial.settings.webdav.passwordStore, 'secret-service');
+    assert.equal(initial.settings.webdav.password, undefined, 'reference must never leak to the webview');
+
+    // Editing anything unrelated must not drop the credential handoff.
+    const renamed = await updateRemoteDeviceSettings(fakeVscode, localDataDir, deviceId, { deviceName: 'LabNode-2' });
+    assert.equal(renamed.ok, true);
+    assert.equal(renamed.settings.webdav.hasPassword, true);
+    let disk = await readRemoteConfig();
+    assert.equal(disk.webdav.passwordRef, 'webdav:deadbeefdeadbeefdead');
+    assert.equal(disk.webdav.passwordStore, 'secret-service');
+    assert.equal(disk.webdav.password, '');
+
+    // A newly typed password must invalidate the stale reference so the remote re-stores it.
+    const retyped = await updateRemoteDeviceSettings(fakeVscode, localDataDir, deviceId, {
+      webdav: { url: 'http://198.51.100.10/webdav', remotePath: '/agy-sync-dashboard', username: 'user', password: 'brand-new' },
+    });
+    assert.equal(retyped.ok, true);
+    assert.equal(retyped.settings.webdav.hasPassword, true);
+    disk = await readRemoteConfig();
+    assert.equal(disk.webdav.password, 'brand-new');
+    assert.equal(disk.webdav.passwordRef, '');
+
+    // Changing the target server drops both the plaintext and the reference.
+    const retargeted = await updateRemoteDeviceSettings(fakeVscode, localDataDir, deviceId, {
+      webdav: { url: 'http://203.0.113.20/webdav' },
+    });
+    assert.equal(retargeted.ok, true);
+    assert.equal(retargeted.settings.webdav.hasPassword, false);
+    disk = await readRemoteConfig();
+    assert.equal(disk.webdav.password, '');
+    assert.equal(disk.webdav.passwordRef, '');
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});

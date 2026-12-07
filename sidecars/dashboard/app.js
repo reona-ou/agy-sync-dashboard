@@ -132,6 +132,7 @@
       diagEncryption: '加密',
       diagTraffic: '本月流量',
       diagCredential: '凭据存储',
+      credentialUnreadable: '读取凭据失败，已保留引用（下次同步重试）',
       diagConflict: '设备冲突',
       diagInvalidPeers: '异常快照',
       clearPassBtn: '清除',
@@ -370,6 +371,7 @@
       diagEncryption: 'Encryption',
       diagTraffic: 'Traffic this month',
       diagCredential: 'Credential store',
+      credentialUnreadable: 'Credential read failed; reference kept for retry',
       diagConflict: 'Device conflict',
       diagInvalidPeers: 'Invalid snapshots',
       clearPassBtn: 'Clear',
@@ -608,6 +610,7 @@
       diagEncryption: '暗号化',
       diagTraffic: '今月の通信量',
       diagCredential: '認証情報の保存先',
+      credentialUnreadable: '認証情報を読めません。参照は保持され次回再試行します',
       diagConflict: 'デバイス競合',
       diagInvalidPeers: '異常なスナップショット',
       clearPassBtn: 'クリア',
@@ -2572,6 +2575,13 @@
           text: `${dict.diagCredential}: ${store.label || store.kind}${store.secure ? '' : ` (${store.warning || ''})`}`,
         })
       );
+      if (data.syncStatus?.credentialError) {
+        diag.appendChild(
+          el('div', {
+            text: `${dict.credentialUnreadable}: ${data.syncStatus.credentialError}`,
+          })
+        );
+      }
     }
     if (data.syncStatus?.traffic) {
       const t = data.syncStatus.traffic;

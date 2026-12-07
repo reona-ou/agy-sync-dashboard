@@ -115,7 +115,7 @@ node manage.mjs status
 - **默认端到端加密**：每台设备首次启动自动生成 X25519 密钥对，公钥写入 `devices/<deviceId>.pub`，快照用 AES-256-GCM 加密并只对已知设备公钥封装内容密钥。服务端只能看到文件名、大小和时间；私钥保存在本机 `device.json`（0600），不会上传。无需填写口令或重新配置。
 - **平滑迁移**：升级前已存在的明文快照仍可读取；升级后各设备第一次同步会生成密钥并改写自己的快照。所有设备升级后加密生效，旧版本客户端仍可写明文（新版本兼容读取），建议尽快全部升级。不会重置 `deviceId`、远端目录或历史记录。
 - **信任模型**：公钥首次出现时 TOFU 固定，之后变更会拒绝并向面板报告；如需重新配对，删除本机 `webdav-known-keys.json` 后再同步。它不能防御首次连接即被恶意服务端替换公钥的场景；对服务端完全不可信时，请额外核对公钥指纹或改用自建 HTTPS。
-- **凭据存储**：WebDAV 密码自动迁移到 Windows DPAPI / macOS Keychain / Linux Secret Service；不可用时回退到 `secrets.json`（0600）并在设置页提示。`config.json` 不再保存明文密码。
+- **凭据存储**：WebDAV 密码自动迁移到 Windows DPAPI / macOS Keychain / Linux Secret Service；不可用时回退到 `secrets.json`（0600）并在设置页提示。`config.json` 不再保存明文密码。凭据库**暂时读不到**时保留 `passwordRef` 并在诊断区提示，绝不清空；若引用被历史版本抹掉但密码仍在库中，启动时会按 `url|path|user` 自动重新关联。
 - **HTTP 仅提示**：`http://` 仍可用，但设置页和诊断区会显示“未启用 TLS”提示；建议使用 HTTPS 或 Tailscale。关闭“端到端加密”开关后，会话标题会在上传前脱敏为 `ref-xxxxxxxx`。
 - **流量**：默认 WebDAV 最小同步间隔 120 秒、无变化时最多每 60 分钟保活一次；设置页诊断区显示本月上传/下载估算。需要更低流量可在设置中把刷新周期调大。
 

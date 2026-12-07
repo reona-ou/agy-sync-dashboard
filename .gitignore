@@ -12,3 +12,12 @@ vscode-extension/dist/
 vscode-extension/assets/icon.png
 vscode-extension/LICENSE
 vscode-extension/LICENSE.txt
+
+# 本机 Agent 协作说明，仅本地保留，不随仓库发布
+AGENTS.md
+
+# 工作区记忆与本地 Agent 状态（含私有环境记录）
+.workbuddy/
+
+# Syncthing 冲突副本（本机同步产生，不入库）
+*.sync-conflict-*
