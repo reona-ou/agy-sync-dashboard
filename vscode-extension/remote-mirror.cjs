@@ -507,6 +507,23 @@ function readJsonBufferSafe(buf, fallback = null) {
   }
 }
 
+function isRemoteSelfSyncActive(remoteConfig) {
+  if (!remoteConfig || typeof remoteConfig !== 'object') return false;
+  const syncDir = String(remoteConfig.syncDir || '').trim();
+  const syncMode = VALID_SYNC_MODES.includes(remoteConfig.syncMode)
+    ? remoteConfig.syncMode
+    : syncDir
+      ? 'folder'
+      : 'local-only';
+  const hasWebDav =
+    (syncMode === 'webdav' || syncMode === 'both') &&
+    Boolean(String(remoteConfig.webdav?.url || '').trim());
+  const hasFolder =
+    (syncMode === 'folder' || syncMode === 'both') &&
+    Boolean(syncDir);
+  return hasWebDav || hasFolder;
+}
+
 async function writeFileAtomic(targetPath, data) {
   await fsp.mkdir(path.dirname(targetPath), { recursive: true });
   const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
@@ -683,7 +700,13 @@ async function syncRemoteMirrorOnce(vscodeApi, localDataDir, options = {}) {
 
   const remoteAgyDir = `${remoteHome}/.gemini/antigravity`;
   const remoteConvDir = `${remoteAgyDir}/conversations`;
-  const dirEntries = await readRemoteDir(vscodeApi, target.authority, remoteConvDir, baseUri);
+  const remoteDataDir = `${remoteAgyDir}/sidecar_data/agy-sync-dashboard/dashboard/data`;
+  const [dirEntries, cfgBuf] = await Promise.all([
+    readRemoteDir(vscodeApi, target.authority, remoteConvDir, baseUri),
+    readRemoteFile(vscodeApi, target.authority, `${remoteDataDir}/config.json`, baseUri),
+  ]);
+  const remoteConfig = readJsonBufferSafe(cfgBuf, null);
+  const peerSelfSync = isRemoteSelfSyncActive(remoteConfig);
   let dbCount = 0;
 
   if (Array.isArray(dirEntries)) {
@@ -783,7 +806,8 @@ async function syncRemoteMirrorOnce(vscodeApi, localDataDir, options = {}) {
   const identityChanged =
     !prevMeta ||
     prevMeta.deviceId !== identity.deviceId ||
-    prevMeta.deviceName !== identity.deviceName;
+    prevMeta.deviceName !== identity.deviceName ||
+    Boolean(prevMeta.peerSelfSync) !== peerSelfSync;
   const keepaliveNeeded = !prevMeta || now - Number(prevMeta.syncedAt || 0) >= 60_000;
 
   if (changedCount > 0 || identityChanged || keepaliveNeeded) {
@@ -793,6 +817,7 @@ async function syncRemoteMirrorOnce(vscodeApi, localDataDir, options = {}) {
       authority: target.authority,
       remoteName: target.remoteName,
       remoteHome,
+      peerSelfSync,
       syncedAt: now,
       fileSigs: nextSigs,
     };
@@ -808,6 +833,7 @@ async function syncRemoteMirrorOnce(vscodeApi, localDataDir, options = {}) {
     deviceId: identity.deviceId,
     deviceName: identity.deviceName,
     remoteHome,
+    peerSelfSync,
     hasConversationsDir: Array.isArray(dirEntries),
     dbCount,
     changedCount,
@@ -1115,6 +1141,17 @@ async function updateRemoteDeviceSettings(vscodeApi, localDataDir, deviceId, pat
       ctx.baseUri
     ).catch(() => false);
   }
+
+  const nextPeerSelfSync = isRemoteSelfSyncActive(nextConfig);
+  try {
+    if (fs.existsSync(ctx.metaPath)) {
+      const latestMeta = JSON.parse(fs.readFileSync(ctx.metaPath, 'utf8'));
+      if (latestMeta && typeof latestMeta === 'object' && Boolean(latestMeta.peerSelfSync) !== nextPeerSelfSync) {
+        latestMeta.peerSelfSync = nextPeerSelfSync;
+        await writeFileAtomic(ctx.metaPath, JSON.stringify(latestMeta, null, 2) + '\n');
+      }
+    }
+  } catch {}
 
   return {
     ok: true,
@@ -1520,6 +1557,7 @@ module.exports = {
   forwardRemoteLoopbackPort,
   getRemoteDeviceSettings,
   getRemotePickDefaultUri,
+  isRemoteSelfSyncActive,
   parseHostInfoFromAuthority,
   parseSshConfigUser,
   probeForwardedRpc,

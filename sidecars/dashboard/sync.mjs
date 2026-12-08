@@ -39,6 +39,7 @@ const DEFAULT_SYNC_INTERVAL_MS = 30_000;
 const DEFAULT_MIN_WEBDAV_INTERVAL_MS = 120_000;
 const DEFAULT_KEEPALIVE_MS = 60 * 60_000;
 const MAX_WEBDAV_COOLDOWN_MS = 600_000;
+const MIRROR_ACTIVE_UPLOAD_WINDOW_MS = 15 * 60_000;
 const KNOWN_KEYS_FILE = 'webdav-known-keys.json';
 
 export function normalizeLanguage(lang) {
@@ -661,6 +662,7 @@ export class SyncManager {
         authority: h.meta.authority || '',
         remoteName: h.meta.remoteName || '',
         remoteHome: h.meta.remoteHome || '',
+        peerSelfSync: Boolean(h.meta.peerSelfSync),
         syncedAt: Number(h.meta.syncedAt || 0),
         conversationCount: Number(h.snapshot?.local?.conversationCount || 0),
         totalTokens: Number(h.snapshot?.local?.totals?.totalTokens || 0),
@@ -686,6 +688,7 @@ export class SyncManager {
           authority: meta.authority || '',
           remoteName: meta.remoteName || '',
           remoteHome: meta.remoteHome || '',
+          peerSelfSync: Boolean(meta.peerSelfSync),
           syncedAt: Number(meta.syncedAt || 0),
           conversationCount: 0,
           totalTokens: 0,
@@ -769,6 +772,11 @@ export class SyncManager {
 
       try {
         const localSnapshot = await holder.collector.collect();
+        const syncedAt = Number(meta.syncedAt || 0);
+        const mirrorUpdatedAt =
+          Number.isFinite(syncedAt) && syncedAt > 0
+            ? syncedAt
+            : Number(localSnapshot.latestGeneration?.timestampMs || 0);
         const snapshot = {
           schemaVersion: SNAPSHOT_SCHEMA_VERSION,
           deviceId: meta.deviceId,
@@ -776,7 +784,7 @@ export class SyncManager {
           hostname: meta.hostname || '',
           platform: meta.platform || 'linux',
           arch: meta.arch || '',
-          updatedAt: Math.max(Number(meta.syncedAt || 0), Number(localSnapshot.collectedAt || 0)),
+          updatedAt: mirrorUpdatedAt,
           local: localSnapshot,
         };
         holder.snapshot = snapshot;
@@ -1340,7 +1348,19 @@ export class SyncManager {
     const addPeer = (peer) => {
       if (!peer?.deviceId) return;
       const existing = byId.get(peer.deviceId);
-      if (!existing || Number(peer.updatedAt || 0) >= Number(existing.updatedAt || 0)) {
+      if (!existing) {
+        byId.set(peer.deviceId, peer);
+        return;
+      }
+      const peerUpdatedAt = Number(peer.updatedAt || 0);
+      const existingUpdatedAt = Number(existing.updatedAt || 0);
+      if (peerUpdatedAt > existingUpdatedAt) {
+        byId.set(peer.deviceId, peer);
+        return;
+      }
+      if (peerUpdatedAt === existingUpdatedAt) {
+        // Direct device snapshots carry instanceId; preserve direct over un-instanced mirror on tie.
+        if (existing.instanceId && !peer.instanceId) return;
         byId.set(peer.deviceId, peer);
       }
     };
@@ -1356,12 +1376,18 @@ export class SyncManager {
           addPeer(p);
         });
         conflictFiles.push(...res.conflictFiles);
+        const nowForMirrorFolder = Date.now();
         for (const m of mirrors) {
+          if (m.meta?.peerSelfSync) continue;
+          const syncedAt = Number(m.meta?.syncedAt || 0);
+          if (!(syncedAt > 0 && nowForMirrorFolder - syncedAt <= MIRROR_ACTIVE_UPLOAD_WINDOW_MS)) {
+            continue;
+          }
           const existingFolder = folderPeersById.get(m.snapshot.deviceId);
           const sameContent =
             existingFolder &&
             computeSnapshotContentHash(existingFolder) === computeSnapshotContentHash(m.snapshot);
-          const newer = !existingFolder || Number(m.snapshot.updatedAt || 0) >= Number(existingFolder.updatedAt || 0);
+          const newer = !existingFolder || Number(m.snapshot.updatedAt || 0) > Number(existingFolder.updatedAt || 0);
           if (newer && (!sameContent || Number(m.snapshot.updatedAt || 0) - Number(existingFolder?.updatedAt || 0) >= 60_000)) {
             await this.writeDeviceSnapshot(syncDir, m.snapshot).catch(() => {});
           }
@@ -1383,13 +1409,19 @@ export class SyncManager {
 
       if (inCooldown) {
         const cached = this.readWebDavPeerCache(targetKey);
-        cached.peerSnapshots.forEach(addPeer);
+        cached.peerSnapshots.forEach((p) => {
+          webdavPeersById.set(p.deviceId, p);
+          addPeer(p);
+        });
         conflictFiles.push(...cached.conflictFiles);
         const remainSec = Math.max(1, Math.ceil((davState.cooldownUntil - nowMs) / 1000));
         errors.push(`WebDAV: ${davState.lastError || 'rate-limited'} (cooldown ${remainSec}s)`);
       } else if (throttled) {
         const cached = this.readWebDavPeerCache(targetKey);
-        cached.peerSnapshots.forEach(addPeer);
+        cached.peerSnapshots.forEach((p) => {
+          webdavPeersById.set(p.deviceId, p);
+          addPeer(p);
+        });
         conflictFiles.push(...cached.conflictFiles);
         webdavOk = true;
       } else {
@@ -1548,11 +1580,17 @@ export class SyncManager {
           invalidPeers.push(...(res.invalidPeers || []));
           webdavBytesIn += Number(res.bytesIn || 0);
 
+          const nowForMirrorUpload = Date.now();
           const nextMirrorUploads = { ...(davState.mirrorUploads || {}) };
           for (const m of mirrors) {
+            if (m.meta?.peerSelfSync) continue;
+            const syncedAt = Number(m.meta?.syncedAt || 0);
+            if (!(syncedAt > 0 && nowForMirrorUpload - syncedAt <= MIRROR_ACTIVE_UPLOAD_WINDOW_MS)) {
+              continue;
+            }
             const devId = m.snapshot.deviceId;
             const existingDav = webdavPeersById.get(devId);
-            const isFresher = !existingDav || Number(m.snapshot.updatedAt || 0) >= Number(existingDav.updatedAt || 0);
+            const isFresher = !existingDav || Number(m.snapshot.updatedAt || 0) > Number(existingDav.updatedAt || 0);
             if (!isFresher) continue;
             const prevUp = nextMirrorUploads[devId] || {};
             const mUploadRes = await this.webdavClient
@@ -1599,7 +1637,10 @@ export class SyncManager {
           });
         } catch (err) {
           const cached = this.readWebDavPeerCache(targetKey);
-          cached.peerSnapshots.forEach(addPeer);
+          cached.peerSnapshots.forEach((p) => {
+            webdavPeersById.set(p.deviceId, p);
+            addPeer(p);
+          });
           conflictFiles.push(...cached.conflictFiles);
 
           const msg = err?.message || String(err);
@@ -1631,6 +1672,9 @@ export class SyncManager {
     }
 
     for (const m of mirrors) {
+      if (m.meta?.peerSelfSync && webdavPeersById.has(m.snapshot.deviceId)) {
+        continue;
+      }
       addPeer(m.snapshot);
     }
 

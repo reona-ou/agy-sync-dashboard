@@ -2332,3 +2332,300 @@ test('QuotaClient falls back to remoteEndpoint when local discovery fails and no
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('SyncManager keeps stale remote-mirror timestamps from overwriting fresher WebDAV peers or triggering proxy uploads', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-mirror-stale-'));
+  try {
+    const dataDir = path.join(tmpRoot, 'data');
+    const mirrorId = 'gpu-workstation-a1b2c3';
+    const mirrorDir = path.join(dataDir, 'remote-mirrors', mirrorId);
+    const mirrorConvDir = path.join(mirrorDir, 'conversations');
+    await fs.mkdir(mirrorConvDir, { recursive: true });
+
+    const encVar = (n) => {
+      let v = BigInt(n);
+      const out = [];
+      while (v >= 0x80n) {
+        out.push(Number((v & 0x7fn) | 0x80n));
+        v >>= 7n;
+      }
+      out.push(Number(v));
+      return Buffer.from(out);
+    };
+    const fVar = (f, val) => Buffer.concat([encVar((f << 3) | 0), encVar(val)]);
+    const fBytes = (f, buf) => Buffer.concat([encVar((f << 3) | 2), encVar(buf.length), buf]);
+    const usageBuf = Buffer.concat([
+      fVar(2, 300),
+      fVar(3, 100),
+      fVar(5, 600),
+      fBytes(11, Buffer.from('r-stale-1', 'utf8')),
+    ]);
+    const g1Buf = Buffer.concat([fBytes(4, usageBuf), fBytes(19, Buffer.from('gemini-4-hydrogen', 'utf8'))]);
+    const topBuf = fBytes(1, g1Buf);
+
+    const now = Date.now();
+    const staleAt = now - 3600_000;
+    const dbPath = path.join(mirrorConvDir, 'conv-stale-1.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);');
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (0, ?)').run(topBuf);
+    db.close();
+    await fs.utimes(dbPath, staleAt / 1000, staleAt / 1000);
+
+    await fs.writeFile(
+      path.join(mirrorDir, 'meta.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        deviceId: mirrorId,
+        deviceName: 'GPU-Workstation',
+        hostname: 'GPU-Workstation',
+        platform: 'linux',
+        syncedAt: staleAt,
+      }),
+      'utf8'
+    );
+
+    const webdavPeerSnapshot = {
+      schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+      deviceId: mirrorId,
+      instanceId: 'remote-inst-001',
+      deviceName: 'GPU-Workstation',
+      hostname: 'GPU-Workstation',
+      platform: 'linux',
+      updatedAt: now,
+      local: {
+        collectedAt: now,
+        conversationCount: 2,
+        totals: {
+          inputTokens: 1500,
+          outputTokens: 500,
+          cacheReadTokens: 3000,
+          cacheWriteTokens: 0,
+          thinkingTokens: 0,
+          totalTokens: 5000,
+          generations: 2,
+          cacheHitRate: 0.6667,
+        },
+        latestGeneration: null,
+        byDate: {},
+        byModel: {},
+        recentConversations: [],
+      },
+    };
+
+    const fakeLocalCollector = {
+      async collect() {
+        return {
+          collectedAt: Date.now(),
+          conversationCount: 0,
+          totals: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thinkingTokens: 0, totalTokens: 0, generations: 0, cacheHitRate: 0 },
+          latestGeneration: null,
+          byDate: {},
+          byModel: {},
+          recentConversations: [],
+        };
+      },
+    };
+
+    const uploadedIds = [];
+    const fakeWebDav = {
+      async uploadSnapshot(_cfg, snap) {
+        uploadedIds.push(snap.deviceId);
+        return { url: `http://198.51.100.10/webdav/devices/${snap.deviceId}.json`, hash: `h-${snap.deviceId}`, skipped: false };
+      },
+      async fetchPeerSnapshots() {
+        return { peerSnapshots: [webdavPeerSnapshot], conflictFiles: [] };
+      },
+    };
+
+    const manager = new SyncManager({
+      paths: { pluginDataDir: dataDir, conversationsDir: path.join(tmpRoot, 'local-convs'), summariesDb: path.join(tmpRoot, 'local-s.db') },
+      collector: fakeLocalCollector,
+      webdavClient: fakeWebDav,
+      dataDir,
+    });
+
+    await manager.updateSettings({
+      syncMode: 'webdav',
+      webdav: { url: 'http://198.51.100.10/webdav', remotePath: '/agy', username: 'user', password: 'p' },
+    });
+
+    // 1. Stale syncedAt (T - 1h) must NOT be inflated by collector's Date.now(): WebDAV (5000) wins over mirror (1000) and no proxy PUT occurs.
+    const dev = manager.lastMerged.merged.devices.find((d) => d.deviceId === mirrorId);
+    assert.ok(dev);
+    assert.equal(dev.totals.totalTokens, 5000);
+    assert.equal(uploadedIds.includes(mirrorId), false);
+
+    // 2. Legacy meta.json without syncedAt falls back to latestGeneration.timestampMs (not collectedAt).
+    uploadedIds.length = 0;
+    await fs.writeFile(
+      path.join(mirrorDir, 'meta.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        deviceId: mirrorId,
+        deviceName: 'GPU-Workstation',
+        hostname: 'GPU-Workstation',
+        platform: 'linux',
+      }),
+      'utf8'
+    );
+    await manager.syncOnce({ forceWebDav: true });
+    assert.equal(manager.lastMerged.merged.devices.find((d) => d.deviceId === mirrorId)?.totals.totalTokens, 5000);
+    assert.equal(uploadedIds.includes(mirrorId), false);
+
+    // 3. Exact timestamp tie (updatedAt === now) must keep direct instanceId snapshot and skip proxy PUT (strict > check).
+    uploadedIds.length = 0;
+    await fs.writeFile(
+      path.join(mirrorDir, 'meta.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        deviceId: mirrorId,
+        deviceName: 'GPU-Workstation',
+        hostname: 'GPU-Workstation',
+        platform: 'linux',
+        syncedAt: now,
+      }),
+      'utf8'
+    );
+    await manager.syncOnce({ forceWebDav: true });
+    assert.equal(manager.lastMerged.merged.devices.find((d) => d.deviceId === mirrorId)?.totals.totalTokens, 5000);
+    assert.equal(uploadedIds.includes(mirrorId), false);
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('SyncManager skips proxy WebDAV uploads and trusts WebDAV when meta.peerSelfSync is true (with offline fallback)', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-mirror-selfsync-'));
+  try {
+    const dataDir = path.join(tmpRoot, 'data');
+    const mirrorId = 'labnode-abc123';
+    const mirrorDir = path.join(dataDir, 'remote-mirrors', mirrorId);
+    const mirrorConvDir = path.join(mirrorDir, 'conversations');
+    await fs.mkdir(mirrorConvDir, { recursive: true });
+
+    const encVar = (n) => {
+      let v = BigInt(n);
+      const out = [];
+      while (v >= 0x80n) {
+        out.push(Number((v & 0x7fn) | 0x80n));
+        v >>= 7n;
+      }
+      out.push(Number(v));
+      return Buffer.from(out);
+    };
+    const fVar = (f, val) => Buffer.concat([encVar((f << 3) | 0), encVar(val)]);
+    const fBytes = (f, buf) => Buffer.concat([encVar((f << 3) | 2), encVar(buf.length), buf]);
+    const usageBuf = Buffer.concat([
+      fVar(2, 300),
+      fVar(3, 100),
+      fVar(5, 600),
+      fBytes(11, Buffer.from('r-self-1', 'utf8')),
+    ]);
+    const g1Buf = Buffer.concat([fBytes(4, usageBuf), fBytes(19, Buffer.from('gemini-4-hydrogen', 'utf8'))]);
+    const topBuf = fBytes(1, g1Buf);
+
+    const db = new DatabaseSync(path.join(mirrorConvDir, 'conv-self-1.db'));
+    db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);');
+    db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (0, ?)').run(topBuf);
+    db.close();
+
+    const now = Date.now();
+    await fs.writeFile(
+      path.join(mirrorDir, 'meta.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        deviceId: mirrorId,
+        deviceName: 'LabNode',
+        hostname: 'lab-node',
+        platform: 'linux',
+        peerSelfSync: true,
+        syncedAt: now,
+      }),
+      'utf8'
+    );
+
+    let davPeers = [
+      {
+        schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+        deviceId: mirrorId,
+        instanceId: 'lab-inst-99',
+        deviceName: 'LabNode',
+        hostname: 'lab-node',
+        platform: 'linux',
+        updatedAt: now - 60_000, // Even if WebDAV snapshot is 1m older than mirror keepalive, WebDAV is trusted.
+        local: {
+          collectedAt: now - 60_000,
+          conversationCount: 2,
+          totals: {
+            inputTokens: 2000,
+            outputTokens: 500,
+            cacheReadTokens: 2500,
+            cacheWriteTokens: 0,
+            thinkingTokens: 0,
+            totalTokens: 5000,
+            generations: 2,
+            cacheHitRate: 0.5556,
+          },
+          latestGeneration: null,
+          byDate: {},
+          byModel: {},
+          recentConversations: [],
+        },
+      },
+    ];
+
+    const uploadedIds = [];
+    const fakeWebDav = {
+      async uploadSnapshot(_cfg, snap) {
+        uploadedIds.push(snap.deviceId);
+        return { url: `http://198.51.100.10/webdav/devices/${snap.deviceId}.json`, hash: `h-${snap.deviceId}`, skipped: false };
+      },
+      async fetchPeerSnapshots() {
+        return { peerSnapshots: davPeers, conflictFiles: [] };
+      },
+    };
+
+    const manager = new SyncManager({
+      paths: { pluginDataDir: dataDir, conversationsDir: path.join(tmpRoot, 'local-convs'), summariesDb: path.join(tmpRoot, 'local-s.db') },
+      collector: {
+        async collect() {
+          return {
+            collectedAt: Date.now(),
+            conversationCount: 0,
+            totals: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thinkingTokens: 0, totalTokens: 0, generations: 0, cacheHitRate: 0 },
+            latestGeneration: null,
+            byDate: {},
+            byModel: {},
+            recentConversations: [],
+          };
+        },
+      },
+      webdavClient: fakeWebDav,
+      dataDir,
+    });
+
+    await manager.updateSettings({
+      syncMode: 'webdav',
+      webdav: { url: 'http://198.51.100.10/webdav', remotePath: '/agy', username: 'user', password: 'p' },
+    });
+
+    // Active peerSelfSync mirror must NOT trigger proxy PUT and must trust existing WebDAV peer (even on throttled cache hit).
+    assert.equal(uploadedIds.includes(mirrorId), false);
+    assert.equal(manager.lastMerged.merged.devices.find((d) => d.deviceId === mirrorId)?.totals.totalTokens, 5000);
+
+    await manager.syncOnce({ forceWebDav: false });
+    assert.equal(manager.lastMerged.merged.devices.find((d) => d.deviceId === mirrorId)?.totals.totalTokens, 5000);
+
+    // Offline fallback: when WebDAV has no snapshot for the device yet, mirror data is still shown locally without proxy PUT.
+    davPeers = [];
+    uploadedIds.length = 0;
+    await manager.syncOnce({ forceWebDav: true });
+    assert.equal(uploadedIds.includes(mirrorId), false);
+    assert.equal(manager.lastMerged.merged.devices.find((d) => d.deviceId === mirrorId)?.totals.totalTokens, 1000);
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});

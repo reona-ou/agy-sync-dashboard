@@ -922,3 +922,105 @@ test('remote settings keep the vault reference the remote sidecar wrote instead 
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('remote-mirror detects peer self-sync from remote config.json and persists peerSelfSync in meta.json', async () => {
+  const {
+    isRemoteSelfSyncActive,
+    syncRemoteMirrorOnce,
+    updateRemoteDeviceSettings,
+  } = require('../vscode-extension/remote-mirror.cjs');
+
+  assert.equal(isRemoteSelfSyncActive(null), false);
+  assert.equal(isRemoteSelfSyncActive({ syncMode: 'local-only' }), false);
+  assert.equal(isRemoteSelfSyncActive({ syncMode: 'webdav', webdav: { url: '' } }), false);
+  assert.equal(isRemoteSelfSyncActive({ syncMode: 'webdav', webdav: { url: 'http://198.51.100.10/webdav' } }), true);
+  assert.equal(isRemoteSelfSyncActive({ syncMode: 'folder', syncDir: '/home/user/Sync' }), true);
+  assert.equal(isRemoteSelfSyncActive({ syncMode: 'both', syncDir: '/home/user/Sync' }), true);
+
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-remote-selfsync-'));
+  const remoteDiskRoot = path.join(tmpRoot, 'remote-fs');
+  const localDataDir = path.join(tmpRoot, 'local-data');
+  const remoteDataDir = path.join(
+    remoteDiskRoot,
+    'home',
+    'user',
+    '.gemini',
+    'antigravity',
+    'sidecar_data',
+    'agy-sync-dashboard',
+    'dashboard',
+    'data'
+  );
+  const deviceId = 'labnode-self11';
+
+  try {
+    await fs.mkdir(path.join(remoteDiskRoot, 'home', 'user', '.gemini', 'antigravity', 'conversations'), { recursive: true });
+    await fs.mkdir(remoteDataDir, { recursive: true });
+    await fs.writeFile(
+      path.join(remoteDataDir, 'device.json'),
+      JSON.stringify({ deviceId, deviceName: 'LabNode', hostname: 'lab-node', platform: 'linux', arch: 'x64' }, null, 2),
+      'utf8'
+    );
+    await fs.writeFile(
+      path.join(remoteDataDir, 'config.json'),
+      JSON.stringify({ syncMode: 'local-only', syncDir: '', webdav: { url: '' } }, null, 2),
+      'utf8'
+    );
+
+    const mapRemoteToDisk = (uri) => path.join(remoteDiskRoot, ...String(uri.path || '/').split('/').filter(Boolean));
+    const fakeVscode = {
+      env: { remoteName: 'ssh-remote', extensionKind: 1 },
+      Uri: {
+        from({ scheme, authority, path: p }) {
+          return { scheme, authority, path: p };
+        },
+      },
+      workspace: {
+        workspaceFolders: [{ uri: { scheme: 'vscode-remote', authority: 'ssh-remote+lab-node', path: '/home/user/work' } }],
+        fs: {
+          async stat(uri) {
+            const st = await fs.stat(mapRemoteToDisk(uri));
+            return { type: st.isDirectory() ? 2 : 1, mtime: Math.floor(st.mtimeMs), size: st.size };
+          },
+          async readDirectory(uri) {
+            const entries = await fs.readdir(mapRemoteToDisk(uri), { withFileTypes: true });
+            return entries.map((e) => [e.name, e.isDirectory() ? 2 : 1]);
+          },
+          async readFile(uri) {
+            return fs.readFile(mapRemoteToDisk(uri));
+          },
+          async createDirectory(uri) {
+            await fs.mkdir(mapRemoteToDisk(uri), { recursive: true });
+          },
+          async writeFile(uri, buf) {
+            await fs.writeFile(mapRemoteToDisk(uri), buf);
+          },
+        },
+      },
+    };
+
+    const metaFile = path.join(localDataDir, 'remote-mirrors', deviceId, 'meta.json');
+    const cachedIdentities = new Map();
+    const res1 = await syncRemoteMirrorOnce(fakeVscode, localDataDir, { cachedIdentities });
+    assert.equal(res1.active, true);
+    assert.equal(res1.peerSelfSync, false);
+    assert.equal(JSON.parse(await fs.readFile(metaFile, 'utf8')).peerSelfSync, false);
+
+    // Enabling WebDAV on the remote host must update meta.json immediately even with cached identity and <60s elapsed.
+    await fs.writeFile(
+      path.join(remoteDataDir, 'config.json'),
+      JSON.stringify({ syncMode: 'webdav', syncDir: '', webdav: { url: 'http://198.51.100.10/webdav' } }, null, 2),
+      'utf8'
+    );
+    const res2 = await syncRemoteMirrorOnce(fakeVscode, localDataDir, { cachedIdentities });
+    assert.equal(res2.peerSelfSync, true);
+    assert.equal(JSON.parse(await fs.readFile(metaFile, 'utf8')).peerSelfSync, true);
+
+    // Turning off sync via updateRemoteDeviceSettings also flips peerSelfSync in local meta.json right away.
+    const upd = await updateRemoteDeviceSettings(fakeVscode, localDataDir, deviceId, { syncMode: 'local-only' });
+    assert.equal(upd.ok, true);
+    assert.equal(JSON.parse(await fs.readFile(metaFile, 'utf8')).peerSelfSync, false);
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
