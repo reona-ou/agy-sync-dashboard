@@ -42,6 +42,8 @@ function sanitizeBucket(raw) {
     thinkingTokens: safeInt(raw.thinkingTokens),
     totalTokens: safeInt(raw.totalTokens),
     generations: safeInt(raw.generations),
+    ...(raw.costUsd != null ? { costUsd: Number(safeNumber(raw.costUsd, 1e9).toFixed(6)) } : {}),
+    ...(raw.costTokens != null ? { costTokens: safeInt(raw.costTokens) } : {}),
     ...(raw.nonCacheTokens != null ? { nonCacheTokens: safeInt(raw.nonCacheTokens) } : {}),
     ...(raw.cacheHitRate != null ? { cacheHitRate: Math.min(1, safeNumber(raw.cacheHitRate, 1)) } : {}),
   };

@@ -35,6 +35,8 @@ function addInto(acc, bucket, ratio = 1) {
   acc.inputTokens += Math.round(Number(bucket.inputTokens || 0) * ratio);
   acc.cacheReadTokens += Math.round(Number(bucket.cacheReadTokens || 0) * ratio);
   acc.generations += ratio >= 0.5 ? Number(bucket.generations || 0) : 0;
+  acc.costUsd += Number(bucket.costUsd || 0) * ratio;
+  acc.costTokens += Math.round(Number(bucket.costTokens || 0) * ratio);
 }
 
 function sumBucketMap(acc, bucketMap, unitMs, family, winStartMs, winEndMs) {
@@ -54,7 +56,7 @@ function sumBucketMap(acc, bucketMap, unitMs, family, winStartMs, winEndMs) {
 }
 
 function sumWindowFromTimeline(timeline, family, winStartMs, winEndMs) {
-  const acc = { totalTokens: 0, nonCacheTokens: 0, inputTokens: 0, cacheReadTokens: 0, generations: 0 };
+  const acc = { totalTokens: 0, nonCacheTokens: 0, inputTokens: 0, cacheReadTokens: 0, generations: 0, costUsd: 0, costTokens: 0 };
   if (winEndMs <= winStartMs) return acc;
 
   sumBucketMap(acc, timeline.byMinute, MINUTE_MS, family, winStartMs, winEndMs);
@@ -215,7 +217,7 @@ export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbe
           : durationMs;
       const timeLeftMs = hasReset ? Math.max(0, resetMs - nowMs) : null;
       const currUsed = isFloatingIdle
-        ? { totalTokens: 0, nonCacheTokens: 0, inputTokens: 0, cacheReadTokens: 0, generations: 0 }
+        ? { totalTokens: 0, nonCacheTokens: 0, inputTokens: 0, cacheReadTokens: 0, generations: 0, costUsd: 0, costTokens: 0 }
         : rawCurrUsed;
 
       const calEntry = calibration?.[calKey];
@@ -322,6 +324,8 @@ export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbe
           prevCycleEndMs: prevEndMs,
           prevCycleSource: 'adjacent',
           currUsedTokens: currTokens,
+          currUsedCostUsd: Number((currUsed.costUsd || 0).toFixed(6)),
+          currCostTokens: currUsed.costTokens || 0,
           currNonCacheTokens: currUsed.nonCacheTokens,
           currInputTokens: currUsed.inputTokens,
           currCacheReadTokens: currUsed.cacheReadTokens,

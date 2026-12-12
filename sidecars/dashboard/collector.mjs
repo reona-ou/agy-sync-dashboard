@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { addCostToBucket } from './cost.mjs';
 import { MINUTE_MS, SLOT_MS, TIMELINE_RETENTION_MS, classifyModelFamily } from './forecast.mjs';
 
 /**
@@ -423,10 +424,13 @@ function emptyBucket() {
     thinkingTokens: 0,
     totalTokens: 0,
     generations: 0,
+    costUsd: 0,
+    costTokens: 0,
   };
 }
 
-function addToBucket(bucket, item) {
+function addToBucket(bucket, item, cost = null) {
+  addCostToBucket(bucket, item, cost);
   bucket.inputTokens += item.inputTokens;
   bucket.outputTokens += item.outputTokens;
   bucket.cacheReadTokens += item.cacheReadTokens;
@@ -434,6 +438,28 @@ function addToBucket(bucket, item) {
   bucket.thinkingTokens += item.thinkingTokens;
   bucket.totalTokens += item.totalTokens;
   bucket.generations += 1;
+}
+
+function addToTimelineBucket(map, key, fam, gen, cost) {
+  if (!map[key]) map[key] = Object.create(null);
+  if (!map[key][fam]) {
+    map[key][fam] = {
+      totalTokens: 0,
+      nonCacheTokens: 0,
+      inputTokens: 0,
+      cacheReadTokens: 0,
+      generations: 0,
+      costUsd: 0,
+      costTokens: 0,
+    };
+  }
+  const b = map[key][fam];
+  b.totalTokens += gen.totalTokens;
+  b.nonCacheTokens += gen.inputTokens + gen.outputTokens;
+  b.inputTokens += gen.inputTokens;
+  b.cacheReadTokens += gen.cacheReadTokens;
+  b.generations += 1;
+  addCostToBucket(b, gen, cost);
 }
 
 function resolveStepTimestamp(stepIndices, stepTimeMap, fallbackMs) {
@@ -697,8 +723,9 @@ export function loadConversationSummaries(summariesDbPath) {
  * Local collector with incremental file signature caching (mtime + size + WAL mtime).
  */
 export class LocalUsageCollector {
-  constructor(paths) {
+  constructor(paths, options = {}) {
     this.paths = paths;
+    this.priceBook = options.priceBook || null;
     this.fileCache = new Map();
     this.conversationContexts = new Map();
     this.lastSnapshot = null;
@@ -871,42 +898,25 @@ export class LocalUsageCollector {
     let latestGen = null;
 
     for (const { gen, convId } of seen.values()) {
-      addToBucket(totals, gen);
+      // Compute-on-write: price each generation with the price in force when it happened.
+      const cost = this.priceBook ? this.priceBook.costFor(gen) : null;
+      addToBucket(totals, gen, cost);
 
       if (!byDate[gen.dateKey]) byDate[gen.dateKey] = emptyBucket();
-      addToBucket(byDate[gen.dateKey], gen);
+      addToBucket(byDate[gen.dateKey], gen, cost);
 
       if (gen.timestampMs >= slotCutoffMs) {
         const slotKey = String(Math.floor(gen.timestampMs / SLOT_MS));
         const minKey = String(Math.floor(gen.timestampMs / MINUTE_MS));
         const fam = classifyModelFamily(gen.modelId, gen.displayName);
-        if (!bySlot[slotKey]) bySlot[slotKey] = Object.create(null);
-        if (!bySlot[slotKey][fam]) {
-          bySlot[slotKey][fam] = { totalTokens: 0, nonCacheTokens: 0, inputTokens: 0, cacheReadTokens: 0, generations: 0 };
-        }
-        const sb = bySlot[slotKey][fam];
-        sb.totalTokens += gen.totalTokens;
-        sb.nonCacheTokens += gen.inputTokens + gen.outputTokens;
-        sb.inputTokens += gen.inputTokens;
-        sb.cacheReadTokens += gen.cacheReadTokens;
-        sb.generations += 1;
-
-        if (!byMinute[minKey]) byMinute[minKey] = Object.create(null);
-        if (!byMinute[minKey][fam]) {
-          byMinute[minKey][fam] = { totalTokens: 0, nonCacheTokens: 0, inputTokens: 0, cacheReadTokens: 0, generations: 0 };
-        }
-        const mb = byMinute[minKey][fam];
-        mb.totalTokens += gen.totalTokens;
-        mb.nonCacheTokens += gen.inputTokens + gen.outputTokens;
-        mb.inputTokens += gen.inputTokens;
-        mb.cacheReadTokens += gen.cacheReadTokens;
-        mb.generations += 1;
+        addToTimelineBucket(bySlot, slotKey, fam, gen, cost);
+        addToTimelineBucket(byMinute, minKey, fam, gen, cost);
 
         if (!bySlotModel[slotKey]) bySlotModel[slotKey] = Object.create(null);
         if (!bySlotModel[slotKey][gen.modelId]) {
           bySlotModel[slotKey][gen.modelId] = emptyBucket();
         }
-        addToBucket(bySlotModel[slotKey][gen.modelId], gen);
+        addToBucket(bySlotModel[slotKey][gen.modelId], gen, cost);
       }
 
       if (!byModel[gen.modelId]) {
@@ -916,11 +926,11 @@ export class LocalUsageCollector {
           ...emptyBucket(),
         };
       }
-      addToBucket(byModel[gen.modelId], gen);
+      addToBucket(byModel[gen.modelId], gen, cost);
 
       const cb = convBuckets.get(convId);
       if (cb) {
-        addToBucket(cb, gen);
+        addToBucket(cb, gen, cost);
         if (gen.timestampMs > cb.lastModifiedMs) cb.lastModifiedMs = gen.timestampMs;
       }
 

@@ -655,6 +655,7 @@ export async function createDashboardService(options = {}) {
       nodeVersion: process.version,
       hostTheme,
       quota,
+      pricingMeta: syncManager.priceBook ? syncManager.priceBook.meta() : null,
       sessionContext,
       activeRemoteDevice,
       remoteMirrors,
@@ -732,6 +733,7 @@ export async function createDashboardService(options = {}) {
         nodeVersion: process.version,
         hostTheme,
         quota,
+        pricingMeta: syncManager.priceBook ? syncManager.priceBook.meta() : null,
         sessionContext,
         activeRemoteDevice,
         remoteMirrors,
@@ -759,6 +761,23 @@ export async function createDashboardService(options = {}) {
   const updatePluginRoot = options.pluginRoot || PLUGIN_ROOT;
   const updateFetch = options.fetchImpl || fetch;
   let cachedUpdateCheck = null;
+
+  async function getPricing(force = false) {
+    const book = syncManager.priceBook;
+    if (!book) return { fetchedAt: 0, source: '', models: {}, tiers: {}, stale: true };
+    if (force) {
+      await book.refresh().catch(() => {});
+    } else {
+      await book.ensureFresh();
+    }
+    const last = book.state.snapshots[book.state.snapshots.length - 1];
+    return {
+      ...book.meta(),
+      models: last?.models || {},
+      tiers: last?.tiers || {},
+      stale: Boolean(book.state.lastError),
+    };
+  }
 
   async function checkUpdates() {
     const currentVersion = readDashboardVersion(updatePluginRoot) || DASHBOARD_VERSION;
@@ -882,6 +901,7 @@ export async function createDashboardService(options = {}) {
     getSettings,
     testSettings,
     checkUpdates,
+    getPricing,
     applyUpdate,
     getThemeCss,
     onSettingsUpdated(cb) {
@@ -1000,6 +1020,11 @@ export function createStandaloneHttpServer(service, options = {}) {
       if (url.pathname === '/api/settings/pick-folder' && req.method === 'POST') {
         const parsed = await readJsonBody(req, 4096).catch(() => ({}));
         sendJson(200, await pickNativeFolder(parsed.initialDir || '', parsed.language || 'zh-CN'));
+        return;
+      }
+
+      if (url.pathname === '/api/pricing' && req.method === 'GET') {
+        sendJson(200, await service.getPricing(url.searchParams.get('force') === '1'));
         return;
       }
 
@@ -1314,6 +1339,7 @@ async function startRuntime() {
       async (data) => pickNativeFolder(data?.initialDir || '', data?.language || 'zh-CN'),
       'POST'
     );
+    app.api('/api/pricing', async (data) => service.getPricing(data?.force === true || data?.force === '1'), 'GET');
     app.api(
       '/api/update/check',
       async () => {

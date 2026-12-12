@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { detectSyncCandidates, readJsonSafe, resolvePaths } from '../../compat/platform.mjs';
 import { LocalUsageCollector, toLocalDateKey } from './collector.mjs';
+import { PriceBook } from './pricing.mjs';
 import {
   SLOT_MS,
   WINDOW_5H_MS,
@@ -115,11 +116,15 @@ function emptyBucket() {
     thinkingTokens: 0,
     totalTokens: 0,
     generations: 0,
+    costUsd: 0,
+    costTokens: 0,
   };
 }
 
 function addBucket(target, source) {
   if (!source) return;
+  target.costUsd += Number(source.costUsd || 0);
+  target.costTokens += Number(source.costTokens || 0);
   target.inputTokens += Number(source.inputTokens || 0);
   target.outputTokens += Number(source.outputTokens || 0);
   target.cacheReadTokens += Number(source.cacheReadTokens || 0);
@@ -136,6 +141,8 @@ function addScaledBucket(target, source, ratio = 1) {
     return;
   }
   target.inputTokens += Math.round(Number(source.inputTokens || 0) * ratio);
+  target.costUsd += Number(source.costUsd || 0) * ratio;
+  target.costTokens += Math.round(Number(source.costTokens || 0) * ratio);
   target.outputTokens += Math.round(Number(source.outputTokens || 0) * ratio);
   target.cacheReadTokens += Math.round(Number(source.cacheReadTokens || 0) * ratio);
   target.cacheWriteTokens += Math.round(Number(source.cacheWriteTokens || 0) * ratio);
@@ -385,7 +392,7 @@ export function mergeDeviceSnapshots(snapshots, currentDeviceId, nowMs = Date.no
       if (!target[key]) target[key] = Object.create(null);
       for (const [fam, bucket] of Object.entries(famMap || {})) {
         if (!target[key][fam]) {
-          target[key][fam] = { totalTokens: 0, nonCacheTokens: 0, inputTokens: 0, cacheReadTokens: 0, generations: 0 };
+          target[key][fam] = { totalTokens: 0, nonCacheTokens: 0, inputTokens: 0, cacheReadTokens: 0, generations: 0, costUsd: 0, costTokens: 0 };
         }
         const dst = target[key][fam];
         dst.totalTokens += Number(bucket?.totalTokens || 0);
@@ -393,6 +400,8 @@ export function mergeDeviceSnapshots(snapshots, currentDeviceId, nowMs = Date.no
         dst.inputTokens += Number(bucket?.inputTokens || 0);
         dst.cacheReadTokens += Number(bucket?.cacheReadTokens || 0);
         dst.generations += Number(bucket?.generations || 0);
+        dst.costUsd += Number(bucket?.costUsd || 0);
+        dst.costTokens += Number(bucket?.costTokens || 0);
       }
     }
   };
@@ -608,9 +617,18 @@ export function mergeDeviceSnapshots(snapshots, currentDeviceId, nowMs = Date.no
 export class SyncManager {
   constructor(options = {}) {
     this.paths = options.paths || resolvePaths();
-    this.collector = options.collector || new LocalUsageCollector(this.paths);
-    this.webdavClient = options.webdavClient || new WebDavSyncClient(options.webdavOptions);
     this.dataDir = options.dataDir || this.paths.pluginDataDir;
+    // Price history lives next to the other device state. AG_SYNC_DISABLE_PRICING=1 skips network refreshes.
+    this.priceBook =
+      options.priceBook === false
+        ? null
+        : options.priceBook ||
+          new PriceBook({
+            file: path.join(this.dataDir, 'pricing-history.json'),
+            enabled: process.env.AG_SYNC_DISABLE_PRICING !== '1' && !process.env.NODE_TEST_CONTEXT,
+          });
+    this.collector = options.collector || new LocalUsageCollector(this.paths, { priceBook: this.priceBook });
+    this.webdavClient = options.webdavClient || new WebDavSyncClient(options.webdavOptions);
     this.secretStore = options.secretStore || new SecretStore({
       dir: this.dataDir,
       kind: options.secretStoreKind,
@@ -762,7 +780,7 @@ export class SyncManager {
           deviceId: meta.deviceId,
           conversationsDir: convDir,
           summariesDb,
-          collector: new LocalUsageCollector({ conversationsDir: convDir, summariesDb }),
+          collector: new LocalUsageCollector({ conversationsDir: convDir, summariesDb }, { priceBook: this.priceBook }),
           meta,
         };
         this.mirrorCollectors.set(meta.deviceId, holder);
@@ -1303,6 +1321,8 @@ export class SyncManager {
 
   async syncOnce(options = {}) {
     const { device, config, candidates } = await this.ensureIdentityAndConfig();
+    // Refresh vendor prices (at most once a day) before pricing this scan's generations.
+    if (this.priceBook) await this.priceBook.ensureFresh();
     const localSnapshot = await this.collector.collect();
     const localCal = this.readLocalCalibration();
     const forceWebDav = options.forceWebDav !== undefined ? Boolean(options.forceWebDav) : true;

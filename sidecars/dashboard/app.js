@@ -71,7 +71,7 @@
       periodFilterAria: '用量统计周期',
       period5h: '5h',
       periodToday: '今日',
-      period7d: '7d',
+      period7d: '当前周期',
       periodAll: '全部',
       periodAllChip: '累计',
       periodHints: {
@@ -236,6 +236,7 @@
       inTok: '输入',
       outTok: '输出',
       cacheTok: '缓存命中',
+      costLabel: '估算价值',
       gens: '次生成',
       convs: '会话',
       share: '占比',
@@ -310,7 +311,7 @@
       periodFilterAria: 'Usage period filter',
       period5h: '5h',
       periodToday: 'Today',
-      period7d: '7d',
+      period7d: 'Cycle',
       periodAll: 'All',
       periodAllChip: 'All',
       periodHints: {
@@ -475,6 +476,7 @@
       inTok: 'In',
       outTok: 'Out',
       cacheTok: 'Cache',
+      costLabel: 'Est. value',
       gens: 'reqs',
       convs: 'chats',
       share: 'Share',
@@ -549,7 +551,7 @@
       periodFilterAria: '集計期間の切り替え',
       period5h: '5h',
       periodToday: '本日',
-      period7d: '7d',
+      period7d: '今周期',
       periodAll: '全期間',
       periodAllChip: '累計',
       periodHints: {
@@ -714,6 +716,7 @@
       inTok: '入力',
       outTok: '出力',
       cacheTok: 'キャッシュ',
+      costLabel: '推定価値',
       gens: '回生成',
       convs: '会話',
       share: '割合',
@@ -884,6 +887,155 @@
     if (val >= 1e6) return `${(val / 1e6).toFixed(2)}M`;
     if (val >= 1e3) return `${(val / 1e3).toFixed(1)}K`;
     return String(Math.round(val));
+  }
+
+  // Estimated API-equivalent value. USD per 1M tokens: [input, cacheRead, cacheWrite, output].
+  // Thinking tokens are already part of outputTokens. Approximate public list prices.
+  // Fallback base prices (USD / 1M tokens) used ONLY for legacy peer snapshots that have no
+  // compute-on-write costUsd yet. Aligned with current Google / LiteLLM list prices.
+  const MODEL_PRICING = [
+    [/gemini.*4.*carbon/, [4, 0.2, 4, 20]],
+    [/gemini.*4.*argon/, [4, 0.2, 4, 20]],
+    [/gemini.*4.*neon/, [3, 0.15, 3, 15]],
+    [/gemini.*4.*hydrogen/, [1.5, 0.075, 1.5, 7.5]],
+    [/gemini.*3[.-][678].*flash/, [0.75, 0.075, 0.75, 3.75]],
+    [/gemini.*3[.-]5.*flash.*lite/, [0.3, 0.03, 0.3, 2.5]],
+    [/gemini.*3[.-]5.*flash/, [1.5, 0.15, 1.5, 9]],
+    [/gemini.*3[.-]1.*flash.*lite/, [0.25, 0.025, 0.25, 1.5]],
+    [/gemini.*3[.-]1.*pro/, [2, 0.2, 2, 12]],
+    [/gemini.*2[.-]5.*pro/, [1.25, 0.125, 1.25, 10]],
+    [/gemini.*2[.-]5.*flash.*lite/, [0.1, 0.01, 0.1, 0.4]],
+    [/gemini.*2[.-]5.*flash/, [0.3, 0.03, 0.3, 2.5]],
+    [/gemini.*pro/, [2, 0.2, 2, 12]],
+    [/gemini.*flash/, [0.5, 0.05, 0.5, 3]],
+    [/gemini/, [1.5, 0.075, 1.5, 7.5]],
+    [/claude.*(fable|mythos).*5[.-]2/, [8, 0.2, 10, 40]],
+    [/claude.*(fable|mythos).*5[.-]1/, [10, 0.25, 12.5, 50]],
+    [/claude.*(fable|mythos)/, [10, 1, 12.5, 50]],
+    [/opus.*5[.-]5/, [4, 0.2, 5, 20]],
+    [/opus/, [5, 0.5, 6.25, 25]],
+    [/sonnet.*5[.-]5/, [2, 0.1, 2.5, 10]],
+    [/sonnet.*5\b/, [2, 0.2, 2.5, 10]],
+    [/sonnet/, [3, 0.3, 3.75, 15]],
+    [/haiku.*5[.-]5/, [0.1, 0.01, 0.125, 0.5]],
+    [/haiku/, [1, 0.1, 1.25, 5]],
+    [/gpt-oss/, [0.1, 0.1, 0.1, 0.5]],
+  ];
+
+  const VARIANT_SUFFIX_RE = /^-(\d{6,8}|latest|preview[a-z0-9-]*)$/;
+  const REASONING_SUFFIX_RE = /-(n-|tiered-)?(extra-high|very-high|xhigh|minimal|low|medium|med|high|min|max|thinking|tiered)$/;
+  const CLAUDE_REORDER_RE = /^claude-(\d+(?:-\d+)?)-(opus|sonnet|haiku|fable|mythos)(.*)$/;
+  const MODEL_PRICE_ALIASES = {
+    'gemini-3-pro': ['gemini-3-pro-preview', 'gemini-3-1-pro-preview'],
+    'gemini-3-flash': ['gemini-3-flash-preview'],
+  };
+
+  // Latest synced base prices from /api/pricing (used only for legacy peer snapshots without costUsd).
+  let syncedPricing = { models: {}, fetchedAt: 0, stale: true };
+
+  function normPriceKey(raw) {
+    let id = String(raw || '')
+      .toLowerCase()
+      .replace(/^.*\//, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    const reordered = CLAUDE_REORDER_RE.exec(id);
+    if (reordered) id = `claude-${reordered[2]}-${reordered[1]}${reordered[3]}`;
+    for (let i = 0; i < 3; i += 1) id = id.replace(REASONING_SUFFIX_RE, '');
+    return id;
+  }
+
+  function syncedPrice(model) {
+    const models = syncedPricing.models || {};
+    const keys = Object.keys(models);
+    if (!keys.length) return null;
+    const id = normPriceKey(model?.modelId);
+    if (!id) return null;
+    if (Object.hasOwn(models, id)) return models[id];
+    for (const alias of MODEL_PRICE_ALIASES[id] || []) {
+      if (Object.hasOwn(models, alias)) return models[alias];
+    }
+    const hitKey =
+      keys
+        .filter((k) => k.startsWith(`${id}-`) && VARIANT_SUFFIX_RE.test(k.slice(id.length)))
+        .sort((a, b) => a.length - b.length)[0] || null;
+    return hitKey ? models[hitKey] : null;
+  }
+
+  function modelPrice(model) {
+    const synced = syncedPrice(model);
+    if (synced) return synced;
+    const key = `${model?.modelId || ''} ${model?.displayName || ''}`.toLowerCase();
+    for (const [re, price] of MODEL_PRICING) if (re.test(key)) return price;
+    return null;
+  }
+
+  async function loadPricingTable() {
+    try {
+      const res = await requestJson('/api/pricing', { method: 'GET' });
+      if (res && res.models && Object.keys(res.models).length) {
+        syncedPricing = res;
+        if (state.dashboard) {
+          renderOverview(state.dashboard);
+          renderDevices(state.dashboard, { fromUserAction: false });
+          renderModels(state.dashboard, { fromUserAction: false });
+        }
+      }
+    } catch {
+      // keep built-in fallback for legacy snapshots
+    }
+  }
+
+  // Prefer exact compute-on-write costUsd when full; top up unpriced portion for mixed/legacy buckets.
+  function resolveBucketCost(b, fallbackFn) {
+    if (!b) return 0;
+    const total = Number(b.totalTokens || 0);
+    const costTokens = Number(b.costTokens || 0);
+    const recorded = Number(b.costUsd || 0);
+    if (costTokens > 0 && (total <= 0 || costTokens >= total)) return recorded;
+    if (!total) return 0;
+    const fallback = Number(fallbackFn(total, b) || 0);
+    if (!(fallback > 0)) return recorded;
+    return costTokens > 0 ? recorded + fallback * ((total - costTokens) / total) : fallback;
+  }
+
+  function bucketCost(model, b) {
+    return resolveBucketCost(b, () => {
+      const price = modelPrice(model);
+      if (!price) return 0;
+      return (
+        (Number(b.inputTokens || 0) * price[0] +
+          Number(b.cacheReadTokens || 0) * price[1] +
+          Number(b.cacheWriteTokens || 0) * price[2] +
+          Number(b.outputTokens || 0) * price[3]) /
+        1e6
+      );
+    });
+  }
+
+  function estimateCost(models, periodKey) {
+    let usd = 0;
+    let unpriced = 0;
+    const unpricedNames = [];
+    for (const m of models || []) {
+      const b = getPeriodBucket(m, periodKey, m);
+      if (!Number(b?.totalTokens || 0)) continue;
+      const c = bucketCost(m, b);
+      if (!(c > 0) && !(Number(b.costTokens || 0) > 0)) {
+        unpriced += 1;
+        unpricedNames.push(m.displayName || m.modelId);
+      } else {
+        usd += c;
+      }
+    }
+    return { usd, unpriced, unpricedNames };
+  }
+
+  function fmtUsd(v) {
+    const n = Number(v || 0);
+    if (n >= 1000) return `$${(n / 1000).toFixed(2)}K`;
+    if (n >= 100) return `$${n.toFixed(0)}`;
+    return `$${n.toFixed(2)}`;
   }
 
   function fmtPct(ratio) {
@@ -1360,7 +1512,32 @@
     return card;
   }
 
-  function buildQuotaCard(quota) {
+  // Blended USD per token for a quota group, from the matching rolling window's models.
+  function quotaGroupRate(models, family, windowKind) {
+    const match = (m) => {
+      const key = `${m?.modelId || ''} ${m?.displayName || ''}`.toLowerCase();
+      if (family === 'argon') return /argon/.test(key);
+      if (family === 'claude_gpt') return /claude|gpt/.test(key);
+      return /gemini/.test(key) && !/argon/.test(key);
+    };
+    const pick = (period) => {
+      let usd = 0;
+      let tokens = 0;
+      for (const m of models || []) {
+        if (!match(m)) continue;
+        const b = getPeriodBucket(m, period, m);
+        if (!b || !Number(b.totalTokens || 0)) continue;
+        const c = bucketCost(m, b);
+        if (!(c > 0)) continue;
+        usd += c;
+        tokens += Number(b.totalTokens || 0);
+      }
+      return tokens > 0 ? usd / tokens : 0;
+    };
+    return pick(windowKind === 'weekly' ? '7d' : '5h') || pick('all');
+  }
+
+  function buildQuotaCard(quota, models) {
     const dict = t();
     const card = el('article', { className: 'card' });
     const head = el('div', { className: 'card-head' }, [
@@ -1417,7 +1594,12 @@
         if (fc) {
           const prevValText = fmtTokens(fc.prevUsedTokens || 0);
           const isWeekly = fc.kind === 'weekly';
-          const currStr = dict.fcCurrUsed(fmtTokens(fc.currUsedTokens || 0));
+          const cycleUsd = resolveBucketCost(
+            { totalTokens: fc.currUsedTokens, costTokens: fc.currCostTokens, costUsd: fc.currUsedCostUsd },
+            (total) => quotaGroupRate(models, grp.family, win.kind) * total
+          );
+          const currStr =
+            dict.fcCurrUsed(fmtTokens(fc.currUsedTokens || 0)) + (cycleUsd > 0 ? ` · ≈ ${fmtUsd(cycleUsd)}` : '');
           const prevStr = isWeekly ? dict.fcPrior7dUsed(prevValText) : dict.fcPrior5hUsed(prevValText);
           const remStr =
             fc.estimatedRemainingTokens !== null && fc.estimatedRemainingTokens !== undefined
@@ -1594,11 +1776,13 @@
     const merged = data.merged;
     const totals = merged.totals;
     const today = merged.today;
+    const todayCost = estimateCost(merged.models, 'today');
+    const allCost = estimateCost(merged.models, 'all');
 
     // Leading metric gets a day-over-day delta; no extra node, same sub line.
     const todaySubText = () => {
       const todayCache = calcCacheRate(today.inputTokens, today.cacheReadTokens);
-      const base = `${dict.inTok} ${fmtTokens(today.inputTokens)} · ${dict.outTok} ${fmtTokens(today.outputTokens)} · ${dict.cacheRateShort(fmtPct(todayCache))}`;
+      const base = `${dict.inTok} ${fmtTokens(today.inputTokens)} · ${dict.outTok} ${fmtTokens(today.outputTokens)} · ${dict.cacheRateShort(fmtPct(todayCache))}${todayCost.usd > 0 ? ` · ≈ ${fmtUsd(todayCost.usd)}` : ''}`;
       const yest = new Date(`${merged.todayKey}T00:00:00`);
       yest.setDate(yest.getDate() - 1);
       const yestKey = `${yest.getFullYear()}-${String(yest.getMonth() + 1).padStart(2, '0')}-${String(
@@ -1611,7 +1795,7 @@
     };
 
     root.appendChild(buildContextCard(data.sessionContext, data.device?.local?.latestGeneration));
-    root.appendChild(buildQuotaCard(data.quota));
+    root.appendChild(buildQuotaCard(data.quota, merged.models));
 
     // Totals KPI card
     const totalsCard = el('article', { className: 'card' });
@@ -1636,7 +1820,8 @@
         el('div', { className: 'kpi-value', text: fmtTokens(totals.totalTokens) }),
         el('div', {
           className: 'kpi-sub',
-          text: `${totals.generations} ${dict.gens}`,
+          text: `${totals.generations} ${dict.gens}${allCost.usd > 0 ? ` · ≈ ${fmtUsd(allCost.usd)}` : ''}`,
+          title: allCost.unpricedNames.length ? `${dict.costLabel}: ${allCost.unpricedNames.join(', ')} ?` : dict.costLabel,
         }),
       ]),
       el('div', { className: 'kpi-box' }, [
@@ -2039,6 +2224,12 @@
           if (!selectedModel) {
             subItems.push(el('span', { text: `${dev.conversationCount} ${dict.convs}` }));
           }
+          const devUsd = selectedModel
+            ? bucketCost(devEntity, pBucket)
+            : resolveBucketCost(pBucket, () => estimateCost(Object.values(dev.models || {}), activePeriod).usd);
+          if (devUsd > 0) {
+            subItems.push(el('span', { text: `≈ ${fmtUsd(devUsd)}`, title: dict.costLabel }));
+          }
           if (devMeta) subItems.push(el('span', { text: devMeta }));
 
           const row = el('div', { className: 'entity-row' }, [
@@ -2208,6 +2399,10 @@
                 }),
                 el('span', { text: `${dict.outTok} ${fmtTokens(pBucket.outputTokens || 0)}` }),
                 el('span', { text: `${Number(pBucket.generations || 0)} ${dict.gens} · ${fmtPct(share)}` }),
+                (() => {
+                  const mUsd = bucketCost(m, pBucket);
+                  return mUsd > 0 ? el('span', { text: `≈ ${fmtUsd(mUsd)}`, title: dict.costLabel }) : null;
+                })(),
               ]),
               buildEntityPeriodsRow(m, activePeriod, m),
             ])
@@ -2672,6 +2867,10 @@
     const pending = requestJson(`/api/dashboard${suffix}`, { method: 'GET' })
       .then((data) => {
         renderAll(data);
+        if (!state.pricingRequested) {
+          state.pricingRequested = true;
+          void loadPricingTable();
+        }
         return data;
       })
       .finally(() => {
