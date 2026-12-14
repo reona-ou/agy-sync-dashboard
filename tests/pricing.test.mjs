@@ -410,12 +410,14 @@ test('fetchPriceTable merges Google official Gemini prices over LiteLLM and alig
   assert.deepEqual(table.models['claude-opus-5-5'], [4, 0.2, 5, 20]);
 
   assert.equal(normalizeModelId('gemini-4-hydrogen-tiered-high'), 'gemini-4-hydrogen');
+  assert.equal(normalizeModelId('gemini-4-neon-s-low'), 'gemini-4-neon');
   assert.equal(normalizeModelId('claude-4-5-sonnet-thinking-high'), 'claude-sonnet-4-5');
 
   // Offline PriceBook falls back to BUILTIN_PRICING for known Gemini 4 / Claude models, null for unknown.
   const offline = new PriceBook({ enabled: false });
   assert.deepEqual(offline.priceFor('gemini-4-hydrogen-tiered-high', 0)?.base, BUILTIN_PRICING['gemini-4-hydrogen']);
   assert.deepEqual(offline.priceFor('gemini-4-neon-medium', 0)?.base, BUILTIN_PRICING['gemini-4-neon']);
+  assert.deepEqual(offline.priceFor('gemini-4-neon-s-low', 0)?.base, BUILTIN_PRICING['gemini-4-neon']);
   assert.deepEqual(offline.priceFor('claude-4-5-sonnet', 0)?.base, BUILTIN_PRICING['claude-sonnet-4-5']);
   assert.equal(offline.priceFor('totally-unknown-model', 0), null);
 });

@@ -77,13 +77,13 @@
       periodHints: {
         '5h': '近 5 小时滚动窗口',
         today: '今日累计 (00:00 至今)',
-        '7d': '近 7 天滚动窗口',
+        '7d': '当前配额周期累计',
         all: '历史全部累计',
       },
       periodDesc: {
         '5h': '近 5 小时',
         today: '今日累计',
-        '7d': '近 7 天',
+        '7d': '当前周期',
         all: '历史累计',
       },
       noPeriodData: (label) => `${label}暂无用量记录，可切换上方周期查看。`,
@@ -317,13 +317,13 @@
       periodHints: {
         '5h': 'Rolling 5-hour window',
         today: 'Today (since midnight)',
-        '7d': 'Rolling 7-day window',
+        '7d': 'Current quota cycle',
         all: 'All-time cumulative',
       },
       periodDesc: {
         '5h': 'Last 5h',
         today: 'Today',
-        '7d': 'Last 7d',
+        '7d': 'Current cycle',
         all: 'All-time',
       },
       noPeriodData: (label) => `No usage recorded for ${label}. Switch period above to inspect other ranges.`,
@@ -557,13 +557,13 @@
       periodHints: {
         '5h': '直近5時間のロール集計',
         today: '本日の累計 (0:00以降)',
-        '7d': '直近7日間のロール集計',
+        '7d': '現在のクォータ周期',
         all: '全期間の累計',
       },
       periodDesc: {
         '5h': '直近5時間',
         today: '本日累計',
-        '7d': '直近7日間',
+        '7d': '今周期',
         all: '全期間累計',
       },
       noPeriodData: (label) => `${label}の使用記録はありません。上の期間を切り替えて確認できます。`,

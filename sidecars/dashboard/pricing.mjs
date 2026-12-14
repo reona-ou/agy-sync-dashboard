@@ -18,7 +18,7 @@ const MAX_SNAPSHOTS = 40;
 const HISTORY_VERSION = 1;
 // "claude-opus-4-5" may resolve to a dated release "claude-opus-4-5-20251101", never to "claude-opus-4-5-5".
 const VARIANT_SUFFIX_RE = /^-(\d{6,8}|latest|preview[a-z0-9-]*)$/;
-const REASONING_SUFFIX_RE = /-(n-|tiered-)?(extra-high|very-high|xhigh|minimal|low|medium|med|high|min|max|thinking|tiered)$/;
+const REASONING_SUFFIX_RE = /-(n-|s-|tiered-)?(extra-high|very-high|xhigh|minimal|low|medium|med|high|min|max|thinking|tiered)$/;
 // Reorder version-first Claude ids like "claude-4-5-sonnet" -> "claude-sonnet-4-5" to match LiteLLM.
 const CLAUDE_REORDER_RE = /^claude-(\d+(?:-\d+)?)-(opus|sonnet|haiku|fable|mythos)(.*)$/;
 

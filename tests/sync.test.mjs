@@ -22,7 +22,8 @@ import {
   normalizeTrajectorySummaries,
   parseRpcGeneratorContext,
 } from '../sidecars/dashboard/quota.mjs';
-import { SNAPSHOT_SCHEMA_VERSION, SyncManager, mergeDeviceSnapshots } from '../sidecars/dashboard/sync.mjs';
+import { SNAPSHOT_SCHEMA_VERSION, SyncManager, applyCyclePeriodsToMerged, mergeDeviceSnapshots } from '../sidecars/dashboard/sync.mjs';
+import { PriceBook } from '../sidecars/dashboard/pricing.mjs';
 import { compareSemver, extractTarGzBuffer, isAllowedGitHubUrl } from '../sidecars/dashboard/updater.mjs';
 import { parsePropfindXml } from '../sidecars/dashboard/webdav.mjs';
 
@@ -2628,4 +2629,170 @@ test('SyncManager skips proxy WebDAV uploads and trusts WebDAV when meta.peerSel
   } finally {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('applyCyclePeriodsToMerged switches 7d period bucket to active quota cycle per family and falls back when disconnected', () => {
+  const nowMs = Date.parse('2026-12-14T12:00:00Z');
+  const slotNow = Math.floor(nowMs / SLOT_MS);
+  const slot1dAgo = slotNow - Math.floor((24 * 3600_000) / SLOT_MS);
+  const slot4dAgo = slotNow - Math.floor((4 * 24 * 3600_000) / SLOT_MS);
+  const today = toLocalDateKey(nowMs);
+
+  const dev = {
+    schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+    deviceId: 'dev-cycle',
+    deviceName: 'Workstation',
+    hostname: 'GPU-Workstation',
+    platform: 'linux',
+    arch: 'x64',
+    updatedAt: nowMs,
+    local: {
+      collectedAt: nowMs,
+      conversationCount: 2,
+      totals: { inputTokens: 3000, outputTokens: 1000, cacheReadTokens: 6000, cacheWriteTokens: 0, thinkingTokens: 0, totalTokens: 10000, generations: 4 },
+      byDate: {
+        [today]: { inputTokens: 1000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thinkingTokens: 0, totalTokens: 1000, generations: 1 },
+      },
+      byModel: {
+        'gemini-3-flash': { displayName: 'Gemini 3 Flash', inputTokens: 2000, outputTokens: 500, cacheReadTokens: 4500, cacheWriteTokens: 0, thinkingTokens: 0, totalTokens: 7000, generations: 3 },
+        'claude-sonnet-4-6': { displayName: 'Claude Sonnet 4.6', inputTokens: 1000, outputTokens: 500, cacheReadTokens: 1500, cacheWriteTokens: 0, thinkingTokens: 0, totalTokens: 3000, generations: 1 },
+      },
+      bySlotModel: {
+        [slot4dAgo]: {
+          'gemini-3-flash': { inputTokens: 1000, outputTokens: 0, cacheReadTokens: 3000, cacheWriteTokens: 0, thinkingTokens: 0, totalTokens: 4000, generations: 1 },
+        },
+        [slot1dAgo]: {
+          'gemini-3-flash': { inputTokens: 1000, outputTokens: 500, cacheReadTokens: 1500, cacheWriteTokens: 0, thinkingTokens: 0, totalTokens: 3000, generations: 2 },
+          'claude-sonnet-4-6': { inputTokens: 1000, outputTokens: 500, cacheReadTokens: 1500, cacheWriteTokens: 0, thinkingTokens: 0, totalTokens: 3000, generations: 1 },
+        },
+      },
+      recentConversations: [],
+    },
+  };
+
+  const merged = mergeDeviceSnapshots([dev], 'dev-cycle', nowMs);
+  // Default rolling 7d includes both 4d-ago and 1d-ago slots = 10000
+  assert.equal(merged.periods['7d'].totalTokens, 10000);
+
+  // Disconnected quota keeps rolling 7d fallback
+  const fallbackMerged = applyCyclePeriodsToMerged(merged, { connected: false, groups: [] }, nowMs);
+  assert.equal(fallbackMerged.periods['7d'].totalTokens, 10000);
+
+  // Active quota cycle: gemini started 2 days ago (excludes 4d-ago slot), claude is floating idle (0)
+  const geminiCycleStart = nowMs - 2 * 24 * 3600_000;
+  const geminiCycleEnd = geminiCycleStart + WINDOW_7D_MS;
+  const enrichedQuota = {
+    connected: true,
+    groups: [
+      {
+        family: 'gemini',
+        windows: [
+          {
+            kind: 'weekly',
+            forecast: {
+              cycleStartMs: geminiCycleStart,
+              cycleEndMs: geminiCycleEnd,
+              cycleActive: true,
+            },
+          },
+        ],
+      },
+      {
+        family: 'claude_gpt',
+        windows: [
+          {
+            kind: 'weekly',
+            forecast: {
+              cycleStartMs: nowMs,
+              cycleEndMs: nowMs + WINDOW_7D_MS,
+              cycleActive: false,
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  const cycleMerged = applyCyclePeriodsToMerged(merged, enrichedQuota, nowMs);
+  // Only gemini 1d-ago slot (3000) is in the active cycle
+  assert.equal(cycleMerged.periods['7d'].totalTokens, 3000);
+  assert.equal(cycleMerged.devices[0].periods['7d'].totalTokens, 3000);
+  assert.equal(cycleMerged.devices[0].models['gemini-3-flash'].periods['7d'].totalTokens, 3000);
+  assert.equal(cycleMerged.devices[0].models['claude-sonnet-4-6'].periods['7d'].totalTokens, 0);
+  assert.equal(cycleMerged.models.find((m) => m.modelId === 'gemini-3-flash')?.periods['7d'].totalTokens, 3000);
+  assert.equal(cycleMerged.models.find((m) => m.modelId === 'claude-sonnet-4-6')?.periods['7d'].totalTokens, 0);
+  // Original merged object remains unmutated
+  assert.equal(merged.periods['7d'].totalTokens, 10000);
+});
+
+test('mergeDeviceSnapshots enriches legacy/partial peer snapshots using receiver PriceBook without mutating input', () => {
+  const nowMs = Date.parse('2026-12-14T08:00:00Z');
+  const minuteKey = String(Math.floor((nowMs - 60_000) / 60_000));
+  const todayKey = new Date(nowMs).toISOString().slice(0, 10);
+
+  // Legacy peer without costUsd/costTokens, using gemini-4-hydrogen [1.5, 0.075, 1.5, 7.5] per 1M
+  const legacyPeer = {
+    schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+    deviceId: 'legacy-peer',
+    deviceName: 'LegacyPeer',
+    updatedAt: nowMs,
+    local: {
+      totals: {
+        totalTokens: 1_000_000,
+        inputTokens: 100_000,
+        cacheReadTokens: 800_000,
+        cacheWriteTokens: 0,
+        outputTokens: 100_000,
+        nonCacheTokens: 200_000,
+        generations: 1,
+      },
+      byDate: {
+        [todayKey]: {
+          totalTokens: 1_000_000,
+          inputTokens: 100_000,
+          cacheReadTokens: 800_000,
+          outputTokens: 100_000,
+          nonCacheTokens: 200_000,
+          generations: 1,
+        },
+      },
+      byMinute: {
+        [minuteKey]: {
+          gemini: {
+            totalTokens: 1_000_000,
+            inputTokens: 100_000,
+            cacheReadTokens: 800_000,
+            outputTokens: 100_000,
+            nonCacheTokens: 200_000,
+            generations: 1,
+          },
+        },
+      },
+      byModel: {
+        'gemini-4-hydrogen-medium': {
+          displayName: 'Gemini 4 Hydrogen (Medium)',
+          totalTokens: 1_000_000,
+          inputTokens: 100_000,
+          cacheReadTokens: 800_000,
+          cacheWriteTokens: 0,
+          outputTokens: 100_000,
+          nonCacheTokens: 200_000,
+          generations: 1,
+        },
+      },
+    },
+  };
+
+  // Expected: 0.1*1.5 + 0.8*0.075 + 0.1*7.5 = 0.15 + 0.06 + 0.75 = $0.96
+  const priceBook = new PriceBook({ enabled: false });
+  const merged = mergeDeviceSnapshots([legacyPeer], 'local-dev', nowMs, null, priceBook);
+
+  assert.ok(Math.abs(merged.totals.costUsd - 0.96) < 1e-6);
+  assert.equal(merged.totals.costTokens, 1_000_000);
+  assert.ok(Math.abs(merged.models[0].costUsd - 0.96) < 1e-6);
+  assert.ok(Math.abs(merged.byMinute[minuteKey].gemini.costUsd - 0.96) < 1e-6);
+  assert.equal(merged.byMinute[minuteKey].gemini.costTokens, 1_000_000);
+  assert.ok(Math.abs(merged.devices[0].totals.costUsd - 0.96) < 1e-6);
+  // Input snapshot must remain unmutated
+  assert.equal(legacyPeer.local.totals.costUsd, undefined);
 });

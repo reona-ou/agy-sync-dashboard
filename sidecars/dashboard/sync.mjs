@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { detectSyncCandidates, readJsonSafe, resolvePaths } from '../../compat/platform.mjs';
 import { LocalUsageCollector, toLocalDateKey } from './collector.mjs';
+import { computeGenerationCost } from './cost.mjs';
 import { PriceBook } from './pricing.mjs';
 import {
   SLOT_MS,
@@ -183,15 +184,33 @@ function resolveTodayStartMs(todayKey, nowMs) {
   return d.getTime();
 }
 
-function computeSlotOverlapRatio(slotIdx, winStartMs, nowMs) {
-  if (!Number.isFinite(slotIdx)) return 0;
+function computeSlotOverlapRatio(slotIdx, winStartMs, winEndMs, nowMs = winEndMs) {
+  if (!Number.isFinite(slotIdx) || !Number.isFinite(winStartMs) || !Number.isFinite(winEndMs)) return 0;
+  if (winEndMs <= winStartMs) return 0;
   const slotStart = slotIdx * SLOT_MS;
   const slotEnd = slotStart + SLOT_MS;
-  if (slotEnd <= winStartMs || slotStart >= nowMs) return 0;
+  if (slotEnd <= winStartMs || slotStart >= winEndMs) return 0;
   // Events in the current active slot occurred at or before nowMs, not in the future.
   const overlapStart = Math.max(winStartMs, slotStart);
-  const overlap = slotEnd - overlapStart;
+  const overlapEnd = winEndMs >= nowMs ? slotEnd : Math.min(winEndMs, slotEnd);
+  const overlap = overlapEnd - overlapStart;
   return overlap > 0 ? Math.min(1, overlap / SLOT_MS) : 0;
+}
+
+function resolveCycleRangeForFamily(family, cycleWindowsByFamily, nowMs) {
+  if (!cycleWindowsByFamily) {
+    return { startMs: nowMs - WINDOW_7D_MS, endMs: nowMs, active: true };
+  }
+  const cw = cycleWindowsByFamily[family] || cycleWindowsByFamily._default;
+  if (!cw) {
+    return { startMs: nowMs - WINDOW_7D_MS, endMs: nowMs, active: true };
+  }
+  if (cw.active === false) {
+    return { startMs: nowMs, endMs: nowMs, active: false };
+  }
+  const endMs = Number.isFinite(cw.endMs) ? Math.min(nowMs, cw.endMs) : nowMs;
+  const startMs = Number.isFinite(cw.startMs) ? cw.startMs : nowMs - WINDOW_7D_MS;
+  return { startMs, endMs, active: endMs > startMs };
 }
 
 function buildModelWeightList(byModel) {
@@ -203,7 +222,7 @@ function buildModelWeightList(byModel) {
     .filter(([, w]) => w > 0);
 }
 
-function computeDevicePeriodData(loc, nowMs, todayKey, todayStartMs) {
+function computeDevicePeriodData(loc, nowMs, todayKey, todayStartMs, cycleWindowsByFamily = null) {
   const devPeriods = emptyPeriodBuckets();
   const modelPeriods = new Map();
   const ensureModel = (modelId) => {
@@ -219,20 +238,35 @@ function computeDevicePeriodData(loc, nowMs, todayKey, todayStartMs) {
   const windowStarts = {
     '5h': nowMs - WINDOW_5H_MS,
     today: todayStartMs,
-    '7d': nowMs - WINDOW_7D_MS,
   };
 
   if (loc.bySlotModel && typeof loc.bySlotModel === 'object') {
+    const modelRangeCache = new Map();
+    const getModel7dRange = (modelId) => {
+      if (!modelRangeCache.has(modelId)) {
+        const fam = classifyModelFamily(modelId, loc.byModel?.[modelId]?.displayName);
+        modelRangeCache.set(modelId, resolveCycleRangeForFamily(fam, cycleWindowsByFamily, nowMs));
+      }
+      return modelRangeCache.get(modelId);
+    };
     for (const [slotKey, modelMap] of Object.entries(loc.bySlotModel)) {
       const slotIdx = Number(slotKey);
       if (!Number.isFinite(slotIdx)) continue;
-      for (const pKey of ['5h', 'today', '7d']) {
-        const ratio = computeSlotOverlapRatio(slotIdx, windowStarts[pKey], nowMs);
+      for (const pKey of ['5h', 'today']) {
+        const ratio = computeSlotOverlapRatio(slotIdx, windowStarts[pKey], nowMs, nowMs);
         if (ratio <= 0) continue;
         for (const [modelId, mSlot] of Object.entries(modelMap || {})) {
           addScaledBucket(devPeriods[pKey], mSlot, ratio);
           addScaledBucket(ensureModel(modelId)[pKey], mSlot, ratio);
         }
+      }
+      for (const [modelId, mSlot] of Object.entries(modelMap || {})) {
+        const range = getModel7dRange(modelId);
+        if (!range.active) continue;
+        const ratio = computeSlotOverlapRatio(slotIdx, range.startMs, range.endMs, nowMs);
+        if (ratio <= 0) continue;
+        addScaledBucket(devPeriods['7d'], mSlot, ratio);
+        addScaledBucket(ensureModel(modelId)['7d'], mSlot, ratio);
       }
     }
     return { devPeriods, modelPeriods };
@@ -281,12 +315,12 @@ function computeDevicePeriodData(loc, nowMs, todayKey, todayStartMs) {
       }
     }
 
-    const pKeys = hasTodayDate ? ['5h', '7d'] : ['5h', 'today', '7d'];
+    const pKeys = hasTodayDate ? ['5h'] : ['5h', 'today'];
     for (const [slotKey, famMap] of Object.entries(loc.bySlot)) {
       const slotIdx = Number(slotKey);
       if (!Number.isFinite(slotIdx)) continue;
       for (const pKey of pKeys) {
-        const ratio = computeSlotOverlapRatio(slotIdx, windowStarts[pKey], nowMs);
+        const ratio = computeSlotOverlapRatio(slotIdx, windowStarts[pKey], nowMs, nowMs);
         if (ratio <= 0) continue;
         for (const [fam, sb] of Object.entries(famMap || {})) {
           const full = toFullBucket(sb);
@@ -297,6 +331,21 @@ function computeDevicePeriodData(loc, nowMs, todayKey, todayStartMs) {
             for (const [modelId, mTok] of fList) {
               addScaledBucket(ensureModel(modelId)[pKey], full, ratio * (mTok / fSum));
             }
+          }
+        }
+      }
+      for (const [fam, sb] of Object.entries(famMap || {})) {
+        const range = resolveCycleRangeForFamily(fam, cycleWindowsByFamily, nowMs);
+        if (!range.active) continue;
+        const ratio = computeSlotOverlapRatio(slotIdx, range.startMs, range.endMs, nowMs);
+        if (ratio <= 0) continue;
+        const full = toFullBucket(sb);
+        addScaledBucket(devPeriods['7d'], full, ratio);
+        const fList = famWeights[fam];
+        const fSum = famSums[fam] || 0;
+        if (fList && fSum > 0) {
+          for (const [modelId, mTok] of fList) {
+            addScaledBucket(ensureModel(modelId)['7d'], full, ratio * (mTok / fSum));
           }
         }
       }
@@ -312,20 +361,23 @@ function computeDevicePeriodData(loc, nowMs, todayKey, todayStartMs) {
     }
   }
 
+  const default7dRange = resolveCycleRangeForFamily('_default', cycleWindowsByFamily, nowMs);
   for (const [dateKey, dBucket] of Object.entries(loc.byDate || {})) {
     const dayStart = Date.parse(`${dateKey}T00:00:00`);
     if (!Number.isFinite(dayStart)) continue;
     const dayEnd = dayStart + 24 * 3600_000;
     for (const pKey of ['5h', '7d']) {
-      const winStart = windowStarts[pKey];
-      if (dayEnd <= winStart || dayStart >= nowMs) continue;
+      if (pKey === '7d' && !default7dRange.active) continue;
+      const winStart = pKey === '7d' ? default7dRange.startMs : windowStarts[pKey];
+      const winEnd = pKey === '7d' ? default7dRange.endMs : nowMs;
+      if (dayEnd <= winStart || dayStart >= winEnd) continue;
       let ratio;
-      if (dayStart <= nowMs && nowMs < dayEnd) {
-        const elapsed = Math.max(1, nowMs - dayStart);
-        const overlap = Math.max(0, nowMs - Math.max(winStart, dayStart));
+      if (dayStart <= winEnd && winEnd < dayEnd) {
+        const elapsed = Math.max(1, winEnd - dayStart);
+        const overlap = Math.max(0, winEnd - Math.max(winStart, dayStart));
         ratio = Math.min(1, overlap / elapsed);
       } else {
-        const overlap = Math.max(0, dayEnd - Math.max(winStart, dayStart));
+        const overlap = Math.max(0, Math.min(dayEnd, winEnd) - Math.max(winStart, dayStart));
         ratio = Math.min(1, overlap / (24 * 3600_000));
       }
       if (ratio <= 0) continue;
@@ -365,10 +417,139 @@ function pickDisplayName(current, candidate, modelId) {
  * Pure aggregation across multiple valid device snapshots.
  * Sums metrics across devices without overwriting peer data.
  */
-export function mergeDeviceSnapshots(snapshots, currentDeviceId, nowMs = Date.now()) {
-  const valid = (snapshots || []).filter(
-    (s) => s && s.schemaVersion === SNAPSHOT_SCHEMA_VERSION && s.deviceId && s.local?.totals
-  );
+/**
+ * Backfill missing costUsd/costTokens on legacy or partially-priced peer snapshots using the
+ * receiver's PriceBook so device totals, model tables, and quota windows stay consistent.
+ */
+function enrichPeerSnapshotCosts(snap, priceBook, nowMs) {
+  if (!priceBook || !snap?.local) return snap;
+  const loc = snap.local;
+  const snapTsMs = Number(snap.updatedAt || nowMs);
+
+  let modelChanged = false;
+  let addedModelUsd = 0;
+  let addedModelTokens = 0;
+  const enrichedByModel = Object.create(null);
+  const famCost = Object.create(null);
+  const famTok = Object.create(null);
+  let totalModelUsd = 0;
+  let totalModelTok = 0;
+
+  for (const [modelId, rawBucket] of Object.entries(loc.byModel || {})) {
+    const tok = Number(rawBucket?.totalTokens || 0);
+    const cTok = Number(rawBucket?.costTokens || 0);
+    const cUsd = Number(rawBucket?.costUsd || 0);
+    let bucket = rawBucket;
+
+    if (tok > 0 && cTok === 0) {
+      const price = priceBook.priceFor(modelId, snapTsMs);
+      // Aggregate model buckets cannot distinguish per-request prompt length, so use base rates only.
+      const est = price ? computeGenerationCost({ base: price.base, tiers: [] }, rawBucket) : null;
+      if (est !== null && Number.isFinite(est)) {
+        bucket = { ...rawBucket, costUsd: est, costTokens: tok };
+        modelChanged = true;
+        addedModelUsd += est;
+        addedModelTokens += tok;
+      }
+    }
+
+    enrichedByModel[modelId] = bucket;
+    const finalTok = Number(bucket?.costTokens || 0);
+    const finalUsd = Number(bucket?.costUsd || 0);
+    if (finalTok > 0) {
+      const fam = classifyModelFamily(modelId, bucket?.displayName);
+      famCost[fam] = (famCost[fam] || 0) + finalUsd;
+      famTok[fam] = (famTok[fam] || 0) + finalTok;
+      totalModelUsd += finalUsd;
+      totalModelTok += finalTok;
+    }
+  }
+
+  const overallRate = totalModelTok > 0 ? totalModelUsd / totalModelTok : 0;
+  const famRate = Object.create(null);
+  for (const [fam, tok] of Object.entries(famTok)) {
+    if (tok > 0) famRate[fam] = famCost[fam] / tok;
+  }
+
+  const fillTimelineCosts = (src) => {
+    if (!src || typeof src !== 'object') return { data: src, changed: false };
+    let changed = false;
+    const out = Object.create(null);
+    for (const [tk, famMap] of Object.entries(src)) {
+      let rowOut = null;
+      for (const [fam, b] of Object.entries(famMap || {})) {
+        const tok = Number(b?.totalTokens || 0);
+        const cTok = Number(b?.costTokens || 0);
+        const rate = famRate[fam] || overallRate;
+        if (tok > 0 && cTok < tok && rate > 0) {
+          if (!rowOut) rowOut = { ...famMap };
+          rowOut[fam] = {
+            ...b,
+            costUsd: Number(b?.costUsd || 0) + (tok - cTok) * rate,
+            costTokens: tok,
+          };
+          changed = true;
+        }
+      }
+      out[tk] = rowOut || famMap;
+    }
+    return { data: changed ? out : src, changed };
+  };
+
+  let totalsChanged = false;
+  let enrichedTotals = loc.totals;
+  const totTok = Number(loc.totals?.totalTokens || 0);
+  const totCostTok = Number(loc.totals?.costTokens || 0);
+  if (totTok > 0 && totCostTok < totTok && addedModelTokens > 0) {
+    enrichedTotals = {
+      ...loc.totals,
+      costUsd: Number(loc.totals?.costUsd || 0) + addedModelUsd,
+      costTokens: Math.min(totTok, totCostTok + addedModelTokens),
+    };
+    totalsChanged = true;
+  }
+
+  let byDateChanged = false;
+  let enrichedByDate = loc.byDate;
+  if (loc.byDate && overallRate > 0) {
+    const outDate = Object.create(null);
+    for (const [dk, db] of Object.entries(loc.byDate)) {
+      const tok = Number(db?.totalTokens || 0);
+      const cTok = Number(db?.costTokens || 0);
+      if (tok > 0 && cTok === 0) {
+        outDate[dk] = { ...db, costUsd: tok * overallRate, costTokens: tok };
+        byDateChanged = true;
+      } else {
+        outDate[dk] = db;
+      }
+    }
+    if (byDateChanged) enrichedByDate = outDate;
+  }
+
+  const minRes = fillTimelineCosts(loc.byMinute);
+  const slotRes = fillTimelineCosts(loc.bySlot);
+
+  if (!modelChanged && !totalsChanged && !byDateChanged && !minRes.changed && !slotRes.changed) {
+    return snap;
+  }
+
+  return {
+    ...snap,
+    local: {
+      ...loc,
+      totals: enrichedTotals,
+      byModel: modelChanged ? enrichedByModel : loc.byModel,
+      byDate: enrichedByDate,
+      byMinute: minRes.data,
+      bySlot: slotRes.data,
+    },
+  };
+}
+
+export function mergeDeviceSnapshots(snapshots, currentDeviceId, nowMs = Date.now(), cycleWindowsByFamily = null, priceBook = null) {
+  const valid = (snapshots || [])
+    .filter((s) => s && s.schemaVersion === SNAPSHOT_SCHEMA_VERSION && s.deviceId && s.local?.totals)
+    .map((s) => enrichPeerSnapshotCosts(s, priceBook, nowMs));
 
   const todayKey = toLocalDateKey(nowMs);
   const todayStartMs = resolveTodayStartMs(todayKey, nowMs);
@@ -414,7 +595,7 @@ export function mergeDeviceSnapshots(snapshots, currentDeviceId, nowMs = Date.no
     addBucket(mergedTotals, loc.totals);
     conversationCount += Number(loc.conversationCount || 0);
 
-    const { devPeriods, modelPeriods } = computeDevicePeriodData(loc, nowMs, todayKey, todayStartMs);
+    const { devPeriods, modelPeriods } = computeDevicePeriodData(loc, nowMs, todayKey, todayStartMs, cycleWindowsByFamily);
     devPeriodsMap.set(snap, devPeriods);
     devModelPeriodsMap.set(snap, modelPeriods);
     for (const pKey of USAGE_PERIODS) {
@@ -588,7 +769,7 @@ export function mergeDeviceSnapshots(snapshots, currentDeviceId, nowMs = Date.no
 
   const quotaCalibration = mergeCalibrationMaps(...calMaps);
 
-  return {
+  const merged = {
     todayKey,
     deviceCount: devices.length,
     conversationCount,
@@ -607,6 +788,124 @@ export function mergeDeviceSnapshots(snapshots, currentDeviceId, nowMs = Date.no
     models,
     devices,
     recentConversations,
+  };
+  Object.defineProperty(merged, '_deviceSnapshots', {
+    value: valid.map((s) => ({ deviceId: s.deviceId, local: s.local })),
+    enumerable: false,
+    configurable: true,
+  });
+  return merged;
+}
+
+export function extractCycleWindowsByFamily(quota) {
+  if (!quota || !quota.connected || !Array.isArray(quota.groups) || quota.groups.length === 0) {
+    return null;
+  }
+  const map = Object.create(null);
+  let firstActive = null;
+  let firstAny = null;
+  for (const grp of quota.groups) {
+    const fam = grp?.family || 'gemini';
+    const weeklyWin = (grp?.windows || []).find((w) => w?.kind === 'weekly' && w?.forecast);
+    if (!weeklyWin) continue;
+    const fc = weeklyWin.forecast;
+    const entry = {
+      startMs: Number(fc.cycleStartMs),
+      endMs: Number(fc.cycleEndMs),
+      active: fc.cycleActive !== false,
+    };
+    if (!Number.isFinite(entry.startMs) || !Number.isFinite(entry.endMs)) continue;
+    map[fam] = entry;
+    if (!firstAny) firstAny = entry;
+    if (entry.active && !firstActive) firstActive = entry;
+  }
+  if (!firstAny) return null;
+  map._default = firstActive || firstAny;
+  return map;
+}
+
+export function applyCyclePeriodsToMerged(merged, quota, nowMs = Date.now()) {
+  if (!merged || typeof merged !== 'object') return merged;
+  const cycleWindowsByFamily = extractCycleWindowsByFamily(quota);
+  const devSnaps = merged._deviceSnapshots;
+  if (!cycleWindowsByFamily || !Array.isArray(devSnaps) || devSnaps.length === 0) {
+    return merged;
+  }
+
+  const todayKey = merged.todayKey || toLocalDateKey(nowMs);
+  const todayStartMs = resolveTodayStartMs(todayKey, nowMs);
+  const total7d = emptyBucket();
+  const byDev7d = new Map();
+  const byModel7d = new Map();
+  const byDevModel7d = new Map();
+
+  for (const snap of devSnaps) {
+    if (!snap?.deviceId || !snap?.local) continue;
+    const { devPeriods, modelPeriods } = computeDevicePeriodData(
+      snap.local,
+      nowMs,
+      todayKey,
+      todayStartMs,
+      cycleWindowsByFamily
+    );
+    const d7 = devPeriods['7d'] || emptyBucket();
+    byDev7d.set(snap.deviceId, d7);
+    addBucket(total7d, d7);
+
+    const dmMap = new Map();
+    for (const [modelId, mp] of modelPeriods.entries()) {
+      const m7 = mp['7d'] || emptyBucket();
+      dmMap.set(modelId, m7);
+      if (!byModel7d.has(modelId)) byModel7d.set(modelId, emptyBucket());
+      addBucket(byModel7d.get(modelId), m7);
+    }
+    byDevModel7d.set(snap.deviceId, dmMap);
+  }
+
+  const finalizedTotal7d = finalizePeriodBucket(total7d, total7d.totalTokens);
+  const nextPeriods = {
+    ...(merged.periods || {}),
+    '7d': finalizedTotal7d,
+  };
+  const nextModels = (merged.models || []).map((m) => {
+    const raw7d = byModel7d.get(m.modelId) || emptyBucket();
+    return {
+      ...m,
+      periods: {
+        ...(m.periods || {}),
+        '7d': finalizePeriodBucket(raw7d, total7d.totalTokens),
+      },
+    };
+  });
+  const nextDevices = (merged.devices || []).map((dev) => {
+    const rawDev7d = byDev7d.get(dev.deviceId) || emptyBucket();
+    const dmMap = byDevModel7d.get(dev.deviceId);
+    const nextDevModels = Object.create(null);
+    for (const [modelId, mObj] of Object.entries(dev.models || {})) {
+      const rawM7d = dmMap?.get(modelId) || emptyBucket();
+      nextDevModels[modelId] = {
+        ...mObj,
+        periods: {
+          ...(mObj.periods || {}),
+          '7d': finalizePeriodBucket(rawM7d, rawDev7d.totalTokens),
+        },
+      };
+    }
+    return {
+      ...dev,
+      periods: {
+        ...(dev.periods || {}),
+        '7d': finalizePeriodBucket(rawDev7d, total7d.totalTokens),
+      },
+      models: nextDevModels,
+    };
+  });
+
+  return {
+    ...merged,
+    periods: nextPeriods,
+    models: nextModels,
+    devices: nextDevices,
   };
 }
 
@@ -1716,7 +2015,7 @@ export class SyncManager {
     }
 
     const syncError = errors.length ? errors.join(' | ') : null;
-    const merged = mergeDeviceSnapshots(Array.from(byId.values()), mySnapshot.deviceId);
+    const merged = mergeDeviceSnapshots(Array.from(byId.values()), mySnapshot.deviceId, Date.now(), null, this.priceBook);
     const finalDavState = useWebDav ? this.readWebDavState(this.getWebDavTargetKey(config.webdav)) : null;
     const invalidPeerMap = new Map();
     for (const entry of invalidPeers) {

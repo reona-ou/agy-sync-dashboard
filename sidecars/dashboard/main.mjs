@@ -10,7 +10,7 @@ import { readJsonSafe, resolvePaths } from '../../compat/platform.mjs';
 import { loadSidecarSdk } from '../../compat/sdk.mjs';
 import { buildQuotaForecasts, mergeCalibrationMaps } from './forecast.mjs';
 import { QuotaClient } from './quota.mjs';
-import { SyncManager, sanitizeSettingsForClient } from './sync.mjs';
+import { SyncManager, applyCyclePeriodsToMerged, sanitizeSettingsForClient } from './sync.mjs';
 import { applySidecarUpdate, checkForUpdates } from './updater.mjs';
 
 function execFilePromise(file, args, options = {}) {
@@ -248,13 +248,14 @@ export async function createDashboardService(options = {}) {
   }
 
   function applyForecastAndStrip(synced, quota) {
+    const nowMs = Date.now();
     const effectiveCalibration = mergeCalibrationMaps(synced?.merged?.quotaCalibration, calibration);
     const { quota: enrichedQuota, calibrationUpdates } = buildQuotaForecasts({
       quota,
       merged: synced?.merged,
       calibration: effectiveCalibration,
       idleProbes,
-      nowMs: Date.now(),
+      nowMs,
     });
     if (calibrationUpdates && Object.keys(calibrationUpdates).length > 0) {
       calibration = mergeCalibrationMaps(effectiveCalibration, calibrationUpdates);
@@ -264,6 +265,7 @@ export async function createDashboardService(options = {}) {
     }
     const cleanSynced = synced ? { ...synced } : synced;
     if (cleanSynced?.merged) {
+      const cycleMerged = applyCyclePeriodsToMerged(cleanSynced.merged, enrichedQuota, nowMs);
       const {
         bySlot: _bs,
         bySlotModel: _bsm,
@@ -272,7 +274,7 @@ export async function createDashboardService(options = {}) {
         legacyByDate: _lbd,
         quotaCalibration: _qc,
         ...restMerged
-      } = cleanSynced.merged;
+      } = cycleMerged;
       cleanSynced.merged = restMerged;
     }
     if (cleanSynced?.device?.local) {
