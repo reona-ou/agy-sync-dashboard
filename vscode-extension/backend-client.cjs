@@ -237,6 +237,15 @@ async function createInProcessClient(runtimeRoot) {
       if (pathname === '/api/settings/test' && upperMethod === 'POST') {
         return jsonRes(200, await service.testSettings(bodyObj));
       }
+      if (pathname === '/api/devices/archive' && upperMethod === 'POST') {
+        return jsonRes(200, await service.archiveDevice(bodyObj?.deviceId));
+      }
+      if (pathname === '/api/devices/unarchive' && upperMethod === 'POST') {
+        return jsonRes(200, await service.unarchiveDevice(bodyObj?.deviceId));
+      }
+      if (pathname === '/api/devices/delete-archived' && upperMethod === 'POST') {
+        return jsonRes(200, await service.deleteArchivedDevice(bodyObj?.deviceId));
+      }
       if (pathname === '/api/update/check' && upperMethod === 'GET') {
         return jsonRes(200, await service.checkUpdates());
       }

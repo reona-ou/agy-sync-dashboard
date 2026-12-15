@@ -91,6 +91,17 @@
       noData: '暂无统计数据，请确认本地会话或同步目录。',
       currentDevice: '本机',
       staleBadge: '超过24小时未更新',
+      archivedBadge: '历史设备',
+      archivedDevicesTitle: '历史设备',
+      deviceCountSplitTag: (a, h) => `${a} 台活跃 · ${h} 台历史`,
+      archiveDevice: '归档',
+      restoreDevice: '恢复',
+      deleteArchivedDevice: '删除',
+      confirmDeleteArchived: '确认删除?',
+      noActiveDevices: '暂无活跃设备，历史设备记录保留在下方。',
+      archivedAtLabel: '归档于',
+      collapseArchived: '收起',
+      expandArchived: '展开',
       conflictWarning: (files) =>
         `检测到 ${files.length} 个 Syncthing 冲突文件 (${files.join(', ')})，已自动忽略，建议在同步目录中清理多余冲突副本。`,
       settingsTitle: '多设备同步配置',
@@ -331,6 +342,17 @@
       noData: 'No token records found yet.',
       currentDevice: 'This device',
       staleBadge: 'Stale (>24h)',
+      archivedBadge: 'Historical',
+      archivedDevicesTitle: 'Historical Devices',
+      deviceCountSplitTag: (a, h) => `${a} active · ${h} historical`,
+      archiveDevice: 'Archive',
+      restoreDevice: 'Restore',
+      deleteArchivedDevice: 'Delete',
+      confirmDeleteArchived: 'Confirm?',
+      noActiveDevices: 'No active devices. Historical records are kept below.',
+      archivedAtLabel: 'Archived',
+      collapseArchived: 'Hide',
+      expandArchived: 'Show',
       conflictWarning: (files) =>
         `Detected ${files.length} Syncthing conflict file(s) (${files.join(', ')}). Ignored automatically; consider cleaning duplicates.`,
       settingsTitle: 'Multi-Device Sync Configuration',
@@ -571,6 +593,17 @@
       noData: '統計データがまだありません。ローカル会話または同期ディレクトリを確認してください。',
       currentDevice: 'この端末',
       staleBadge: '24時間以上未更新',
+      archivedBadge: '過去デバイス',
+      archivedDevicesTitle: '過去のデバイス',
+      deviceCountSplitTag: (a, h) => `${a} 台稼働 · ${h} 台履歴`,
+      archiveDevice: 'アーカイブ',
+      restoreDevice: '復元',
+      deleteArchivedDevice: '削除',
+      confirmDeleteArchived: '削除確認?',
+      noActiveDevices: '稼働中のデバイスはありません。過去の記録は下に保持されています。',
+      archivedAtLabel: 'アーカイブ日',
+      collapseArchived: '折りたたむ',
+      expandArchived: '展開',
       conflictWarning: (files) =>
         `${files.length} 件の Syncthing 競合ファイル (${files.join(', ')}) を検出し、自動的に除外しました。同期ディレクトリ内の不要な競合コピーを削除することをおすすめします。`,
       settingsTitle: 'マルチデバイス同期設定',
@@ -735,6 +768,10 @@
     selectedDateKey: null,
     devicesPeriod: '5h',
     devicesModel: 'all',
+    archivedCollapsed: false,
+    confirmDeleteDeviceId: '',
+    deviceActionPending: '',
+    deviceActionError: '',
     modelsPeriod: '5h',
     modelsDevice: 'all',
     syncing: false,
@@ -868,7 +905,11 @@
         if (k === 'className') node.className = v;
         else if (k === 'text') node.textContent = v;
         else if (k === 'style' && typeof v === 'object') Object.assign(node.style, v);
-        else if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+        else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+        else if (typeof v === 'boolean') {
+          if (v) node.setAttribute(k, '');
+          else node.removeAttribute(k);
+        } else if (v !== undefined && v !== null) node.setAttribute(k, String(v));
       }
     }
     if (Array.isArray(children)) {
@@ -2112,6 +2153,9 @@
         if (conflicts.length > 0) {
           root.appendChild(el('div', { className: 'notice', text: dict.conflictWarning(conflicts) }));
         }
+        if (state.deviceActionError) {
+          root.appendChild(el('div', { className: 'notice', text: state.deviceActionError }));
+        }
 
         const devices = data.merged.devices || [];
         const allModels = data.merged.models || [];
@@ -2196,10 +2240,19 @@
           return Number(b.totals?.totalTokens || 0) - Number(a.totals?.totalTokens || 0);
         });
 
-        const list = el('div', { className: 'bar-list' });
+        const activeDevices = sortedDevices.filter((d) => !d.isArchived);
+        const archivedDevices = sortedDevices.filter((d) => d.isArchived);
+
+        if (archivedDevices.length > 0) {
+          const headTag = card.querySelector('.card-head .tag');
+          if (headTag) {
+            headTag.textContent = dict.deviceCountSplitTag(activeDevices.length, archivedDevices.length);
+          }
+        }
+
         const now = Date.now();
-        for (const dev of sortedDevices) {
-          const isStale = dev.updatedAt && now - dev.updatedAt > 24 * 3600 * 1000;
+        const buildDeviceRow = (dev) => {
+          const isStale = !dev.isArchived && dev.updatedAt && now - dev.updatedAt > 24 * 3600 * 1000;
           const devEntity = getDevScopeEntity(dev);
           const fallbackAll = getDevFallbackAll(dev);
           const pBucket = getPeriodBucket(devEntity, activePeriod, fallbackAll);
@@ -2231,12 +2284,61 @@
             subItems.push(el('span', { text: `≈ ${fmtUsd(devUsd)}`, title: dict.costLabel }));
           }
           if (devMeta) subItems.push(el('span', { text: devMeta }));
+          if (dev.isArchived && dev.archivedAt) {
+            subItems.push(el('span', { text: `${dict.archivedAtLabel} ${fmtRelative(dev.archivedAt)}` }));
+          }
 
-          const row = el('div', { className: 'entity-row' }, [
+          const busy = state.deviceActionPending === dev.deviceId;
+          if (!dev.isCurrent) {
+            const actions = el('span', { className: 'entity-actions' });
+            if (!dev.isArchived) {
+              actions.appendChild(
+                el('button', {
+                  type: 'button',
+                  className: 'mini-btn',
+                  text: dict.archiveDevice,
+                  disabled: busy,
+                  onClick: () => void runDeviceAction('/api/devices/archive', dev.deviceId),
+                })
+              );
+            } else {
+              const confirmingDelete = state.confirmDeleteDeviceId === dev.deviceId;
+              actions.appendChild(
+                el('button', {
+                  type: 'button',
+                  className: 'mini-btn',
+                  text: dict.restoreDevice,
+                  disabled: busy,
+                  onClick: () => void runDeviceAction('/api/devices/unarchive', dev.deviceId),
+                })
+              );
+              actions.appendChild(
+                el('button', {
+                  type: 'button',
+                  className: confirmingDelete ? 'mini-btn danger' : 'mini-btn',
+                  text: confirmingDelete ? dict.confirmDeleteArchived : dict.deleteArchivedDevice,
+                  disabled: busy,
+                  onClick: () => {
+                    if (state.confirmDeleteDeviceId !== dev.deviceId) {
+                      state.confirmDeleteDeviceId = dev.deviceId;
+                      if (state.dashboard) renderDevices(state.dashboard, { fromUserAction: true });
+                      return;
+                    }
+                    state.confirmDeleteDeviceId = '';
+                    void runDeviceAction('/api/devices/delete-archived', dev.deviceId);
+                  },
+                })
+              );
+            }
+            subItems.push(actions);
+          }
+
+          return el('div', { className: dev.isArchived ? 'entity-row is-archived' : 'entity-row' }, [
             el('div', { className: 'entity-top' }, [
               el('div', { className: 'entity-title' }, [
                 el('span', { text: dev.deviceName, title: dev.deviceName }),
                 dev.isCurrent ? el('span', { className: 'tag accent', text: dict.currentDevice }) : null,
+                dev.isArchived ? el('span', { className: 'tag archived', text: dict.archivedBadge }) : null,
                 isStale ? el('span', { className: 'tag', text: dict.staleBadge }) : null,
               ]),
               el('span', {
@@ -2251,10 +2353,47 @@
             el('div', { className: 'entity-sub' }, subItems),
             buildEntityPeriodsRow(devEntity, activePeriod, fallbackAll),
           ]);
-          list.appendChild(row);
+        };
+
+        if (activeDevices.length > 0) {
+          const list = el('div', { className: 'bar-list' });
+          for (const dev of activeDevices) {
+            list.appendChild(buildDeviceRow(dev));
+          }
+          card.appendChild(list);
+        } else {
+          card.appendChild(el('p', { className: 'empty-note', text: dict.noActiveDevices }));
         }
-        card.appendChild(list);
         root.appendChild(card);
+
+        if (archivedDevices.length > 0) {
+          const archCard = el('article', { className: 'card' });
+          archCard.appendChild(
+            el('div', { className: 'card-head' }, [
+              el('h2', { className: 'card-title', text: dict.archivedDevicesTitle }),
+              el('div', { className: 'card-head-actions' }, [
+                el('span', { className: 'tag archived', text: dict.deviceCountTag(archivedDevices.length) }),
+                el('button', {
+                  type: 'button',
+                  className: 'mini-btn',
+                  text: state.archivedCollapsed ? dict.expandArchived : dict.collapseArchived,
+                  onClick: () => {
+                    state.archivedCollapsed = !state.archivedCollapsed;
+                    if (state.dashboard) renderDevices(state.dashboard, { fromUserAction: true });
+                  },
+                }),
+              ]),
+            ])
+          );
+          if (!state.archivedCollapsed) {
+            const archList = el('div', { className: 'bar-list' });
+            for (const dev of archivedDevices) {
+              archList.appendChild(buildDeviceRow(dev));
+            }
+            archCard.appendChild(archList);
+          }
+          root.appendChild(archCard);
+        }
       },
       opts
     );
@@ -2325,7 +2464,12 @@
             },
             ...sortedDevices.map((dev) => {
               const dTok = Number(getPeriodBucket(dev, activePeriod, dev.totals).totalTokens || 0);
-              const name = dev.isCurrent ? `${dev.deviceName} (${dict.currentDevice})` : dev.deviceName;
+              const suffix = dev.isCurrent
+                ? ` (${dict.currentDevice})`
+                : dev.isArchived
+                  ? ` (${dict.archivedBadge})`
+                  : '';
+              const name = `${dev.deviceName}${suffix}`;
               return {
                 value: dev.deviceId,
                 label: `${name} · ${fmtTokens(dTok)}`,
@@ -2831,6 +2975,29 @@
     return list
       .map((c) => `${c.conversationId}|${c.usedTokens || 0}|${c.maxContextTokens || 0}|${c.isRunning ? 1 : 0}`)
       .join(';');
+  }
+
+  async function runDeviceAction(endpoint, deviceId) {
+    if (!deviceId || state.deviceActionPending) return;
+    state.deviceActionPending = deviceId;
+    state.deviceActionError = '';
+    if (state.dashboard) renderDevices(state.dashboard, { fromUserAction: true });
+    try {
+      const res = await requestJson(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ deviceId }),
+      });
+      if (res?.dashboard) {
+        renderAll(res.dashboard);
+      } else {
+        await loadDashboard(true);
+      }
+    } catch (err) {
+      state.deviceActionError = err?.message || String(err);
+    } finally {
+      state.deviceActionPending = '';
+      if (state.dashboard) renderDevices(state.dashboard, { fromUserAction: true });
+    }
   }
 
   function renderAll(data, opts) {

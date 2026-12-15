@@ -938,6 +938,8 @@ export class SyncManager {
     this.webdavStateFile = path.join(this.dataDir, 'webdav-state.json');
     this.webdavCacheFile = path.join(this.dataDir, 'webdav-peers-cache.json');
     this.knownKeysFile = path.join(this.dataDir, KNOWN_KEYS_FILE);
+    this.archivedDevicesFile = path.join(this.dataDir, 'archived-devices.json');
+    this.lastPeerSnapshotsById = new Map();
     this.remoteMirrorsDir = path.join(this.dataDir, 'remote-mirrors');
     this.mirrorCollectors = new Map();
     this.knownPeerKeys = null;
@@ -1626,6 +1628,7 @@ export class SyncManager {
     const localCal = this.readLocalCalibration();
     const forceWebDav = options.forceWebDav !== undefined ? Boolean(options.forceWebDav) : true;
     const ignoreWebDavCooldown = Boolean(options.ignoreWebDavCooldown);
+    const cacheOnly = Boolean(options.cacheOnly);
 
     const mySnapshot = {
       schemaVersion: SNAPSHOT_SCHEMA_VERSION,
@@ -1726,7 +1729,15 @@ export class SyncManager {
       const inCooldown = !ignoreWebDavCooldown && davState.cooldownUntil > nowMs;
       const throttled = !forceWebDav && !inCooldown && davState.lastSyncAt > 0 && nowMs - davState.lastSyncAt < minInterval;
 
-      if (inCooldown) {
+      if (cacheOnly) {
+        const cached = this.readWebDavPeerCache(targetKey);
+        cached.peerSnapshots.forEach((p) => {
+          webdavPeersById.set(p.deviceId, p);
+          addPeer(p);
+        });
+        conflictFiles.push(...cached.conflictFiles);
+        webdavOk = true;
+      } else if (inCooldown) {
         const cached = this.readWebDavPeerCache(targetKey);
         cached.peerSnapshots.forEach((p) => {
           webdavPeersById.set(p.deviceId, p);
@@ -2000,6 +2011,34 @@ export class SyncManager {
     // Replace/inject current device using authoritative in-memory snapshot.
     byId.set(mySnapshot.deviceId, mySnapshot);
 
+    // Merge archived (historical) devices: keep their records even if remote files are removed,
+    // and update the archived snapshot if a fresher peer snapshot was observed.
+    const archivedMap = this.readArchivedDevices();
+    let archivedDirty = false;
+    for (const [archId, entry] of Object.entries(archivedMap)) {
+      if (!archId || archId === mySnapshot.deviceId) continue;
+      const livePeer = byId.get(archId);
+      if (livePeer) {
+        const liveUpd = Number(livePeer.updatedAt || 0);
+        const archUpd = Number(entry.snapshot?.updatedAt || 0);
+        if (liveUpd > archUpd) {
+          const cleanLive = sanitizePeerSnapshot(livePeer);
+          if (cleanLive) {
+            archivedMap[archId] = { ...entry, snapshot: cleanLive };
+            archivedDirty = true;
+          }
+        } else if (archUpd > liveUpd && entry.snapshot) {
+          byId.set(archId, entry.snapshot);
+        }
+      } else if (entry.snapshot) {
+        byId.set(archId, entry.snapshot);
+      }
+    }
+    if (archivedDirty) {
+      await this.writeArchivedDevices(archivedMap).catch(() => {});
+    }
+    this.lastPeerSnapshotsById = new Map(byId);
+
     let syncMode = 'local-only';
     if (errors.length > 0 && !folderOk && !webdavOk) {
       syncMode = 'sync-error';
@@ -2016,6 +2055,16 @@ export class SyncManager {
 
     const syncError = errors.length ? errors.join(' | ') : null;
     const merged = mergeDeviceSnapshots(Array.from(byId.values()), mySnapshot.deviceId, Date.now(), null, this.priceBook);
+    merged.devices = (merged.devices || []).map((dev) => {
+      const arch = !dev.isCurrent ? archivedMap[dev.deviceId] : null;
+      return {
+        ...dev,
+        isArchived: Boolean(arch),
+        archivedAt: arch ? Number(arch.archivedAt || 0) : 0,
+      };
+    });
+    merged.archivedDeviceCount = merged.devices.filter((d) => d.isArchived).length;
+    merged.activeDeviceCount = merged.devices.length - merged.archivedDeviceCount;
     const finalDavState = useWebDav ? this.readWebDavState(this.getWebDavTargetKey(config.webdav)) : null;
     const invalidPeerMap = new Map();
     for (const entry of invalidPeers) {
@@ -2059,5 +2108,81 @@ export class SyncManager {
     };
 
     return this.lastMerged;
+  }
+
+  readArchivedDevices() {
+    const raw = readJsonSafe(this.archivedDevicesFile, null);
+    if (!raw || typeof raw !== 'object' || !raw.devices || typeof raw.devices !== 'object') {
+      return {};
+    }
+    const out = {};
+    for (const [id, entry] of Object.entries(raw.devices)) {
+      if (!id || !entry || typeof entry !== 'object') continue;
+      const snap = sanitizePeerSnapshot(entry.snapshot);
+      if (!snap) continue;
+      out[id] = {
+        deviceId: snap.deviceId,
+        archivedAt: Number(entry.archivedAt || 0) || Date.now(),
+        snapshot: snap,
+      };
+    }
+    return out;
+  }
+
+  async writeArchivedDevices(devicesMap) {
+    await fsp.mkdir(this.dataDir, { recursive: true });
+    await writeJsonSecure(this.archivedDevicesFile, {
+      schemaVersion: 1,
+      updatedAt: Date.now(),
+      devices: devicesMap || {},
+    });
+  }
+
+  async archiveDevice(deviceId) {
+    const id = typeof deviceId === 'string' ? deviceId.trim() : '';
+    if (!id) throw new Error('Invalid deviceId');
+    const { device } = await this.ensureIdentityAndConfig();
+    if (id === device.deviceId) {
+      throw new Error('Cannot archive the current device');
+    }
+    const archivedMap = this.readArchivedDevices();
+    const candidate = this.lastPeerSnapshotsById?.get(id) || archivedMap[id]?.snapshot || null;
+    const cleanSnap = sanitizePeerSnapshot(candidate);
+    if (!cleanSnap) {
+      throw new Error('Device snapshot not found');
+    }
+    const archivedAt = archivedMap[id]?.archivedAt || Date.now();
+    archivedMap[id] = {
+      deviceId: id,
+      archivedAt,
+      snapshot: cleanSnap,
+    };
+    await this.writeArchivedDevices(archivedMap);
+    const synced = await this.syncOnce({ forceWebDav: false, cacheOnly: true });
+    return { ok: true, deviceId: id, archivedAt, synced };
+  }
+
+  async unarchiveDevice(deviceId) {
+    const id = typeof deviceId === 'string' ? deviceId.trim() : '';
+    if (!id) throw new Error('Invalid deviceId');
+    const archivedMap = this.readArchivedDevices();
+    if (Object.prototype.hasOwnProperty.call(archivedMap, id)) {
+      delete archivedMap[id];
+      await this.writeArchivedDevices(archivedMap);
+    }
+    const synced = await this.syncOnce({ forceWebDav: false, cacheOnly: true });
+    return { ok: true, deviceId: id, synced };
+  }
+
+  async deleteArchivedDevice(deviceId) {
+    const id = typeof deviceId === 'string' ? deviceId.trim() : '';
+    if (!id) throw new Error('Invalid deviceId');
+    const archivedMap = this.readArchivedDevices();
+    if (Object.prototype.hasOwnProperty.call(archivedMap, id)) {
+      delete archivedMap[id];
+      await this.writeArchivedDevices(archivedMap);
+    }
+    const synced = await this.syncOnce({ forceWebDav: false, cacheOnly: true });
+    return { ok: true, deviceId: id, synced };
   }
 }

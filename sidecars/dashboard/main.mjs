@@ -755,6 +755,58 @@ export async function createDashboardService(options = {}) {
     return syncManager.testConnection(payload || {});
   }
 
+  async function buildDashboardFromSynced(synced) {
+    updateFingerprint(synced);
+    const [rawQuota, hostTheme, sessionContext] = await Promise.all([
+      quotaClient.fetch(false).catch(() => ({ connected: false, groups: [], fetchedAt: Date.now() })),
+      readHostTheme(paths.pluginConfig),
+      buildSessionContext('auto', { forceTrajectories: false }),
+    ]);
+    const { quota, cleanSynced } = applyForecastAndStrip(synced, rawQuota);
+    const { remoteMirrors, activeRemoteDevice, remoteMirrorStatus } = getRemoteDeviceContext();
+    return {
+      revision,
+      appVersion: DASHBOARD_VERSION,
+      nodeVersion: process.version,
+      hostTheme,
+      quota,
+      pricingMeta: syncManager.priceBook ? syncManager.priceBook.meta() : null,
+      sessionContext,
+      activeRemoteDevice,
+      remoteMirrors,
+      remoteMirrorStatus,
+      ...cleanSynced,
+    };
+  }
+
+  async function archiveDevice(deviceId) {
+    const res = await syncManager.archiveDevice(deviceId);
+    return {
+      ok: true,
+      deviceId: res.deviceId,
+      archivedAt: res.archivedAt,
+      dashboard: await buildDashboardFromSynced(res.synced),
+    };
+  }
+
+  async function unarchiveDevice(deviceId) {
+    const res = await syncManager.unarchiveDevice(deviceId);
+    return {
+      ok: true,
+      deviceId: res.deviceId,
+      dashboard: await buildDashboardFromSynced(res.synced),
+    };
+  }
+
+  async function deleteArchivedDevice(deviceId) {
+    const res = await syncManager.deleteArchivedDevice(deviceId);
+    return {
+      ok: true,
+      deviceId: res.deviceId,
+      dashboard: await buildDashboardFromSynced(res.synced),
+    };
+  }
+
   async function getThemeCss() {
     const theme = await readHostTheme(paths.pluginConfig);
     return buildThemeCss(theme);
@@ -902,6 +954,9 @@ export async function createDashboardService(options = {}) {
     updateSettings,
     getSettings,
     testSettings,
+    archiveDevice,
+    unarchiveDevice,
+    deleteArchivedDevice,
     checkUpdates,
     getPricing,
     applyUpdate,
@@ -1016,6 +1071,24 @@ export function createStandaloneHttpServer(service, options = {}) {
       if (url.pathname === '/api/settings/test' && req.method === 'POST') {
         const parsed = await readJsonBody(req);
         sendJson(200, await service.testSettings(parsed));
+        return;
+      }
+
+      if (url.pathname === '/api/devices/archive' && req.method === 'POST') {
+        const parsed = await readJsonBody(req, 4096);
+        sendJson(200, await service.archiveDevice(parsed?.deviceId));
+        return;
+      }
+
+      if (url.pathname === '/api/devices/unarchive' && req.method === 'POST') {
+        const parsed = await readJsonBody(req, 4096);
+        sendJson(200, await service.unarchiveDevice(parsed?.deviceId));
+        return;
+      }
+
+      if (url.pathname === '/api/devices/delete-archived' && req.method === 'POST') {
+        const parsed = await readJsonBody(req, 4096);
+        sendJson(200, await service.deleteArchivedDevice(parsed?.deviceId));
         return;
       }
 
@@ -1329,6 +1402,48 @@ async function startRuntime() {
           return await service.testSettings(data);
         } catch (err) {
           return new Response(JSON.stringify({ ok: false, error: err?.message || 'Test failed' }), {
+            status: 400,
+            contentType: 'application/json',
+          });
+        }
+      },
+      'POST'
+    );
+    app.api(
+      '/api/devices/archive',
+      async (data) => {
+        try {
+          return await service.archiveDevice(data?.deviceId);
+        } catch (err) {
+          return new Response(JSON.stringify({ ok: false, error: err?.message || 'Archive failed' }), {
+            status: 400,
+            contentType: 'application/json',
+          });
+        }
+      },
+      'POST'
+    );
+    app.api(
+      '/api/devices/unarchive',
+      async (data) => {
+        try {
+          return await service.unarchiveDevice(data?.deviceId);
+        } catch (err) {
+          return new Response(JSON.stringify({ ok: false, error: err?.message || 'Unarchive failed' }), {
+            status: 400,
+            contentType: 'application/json',
+          });
+        }
+      },
+      'POST'
+    );
+    app.api(
+      '/api/devices/delete-archived',
+      async (data) => {
+        try {
+          return await service.deleteArchivedDevice(data?.deviceId);
+        } catch (err) {
+          return new Response(JSON.stringify({ ok: false, error: err?.message || 'Delete failed' }), {
             status: 400,
             contentType: 'application/json',
           });
