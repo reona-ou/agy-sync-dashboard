@@ -729,6 +729,31 @@ export class LocalUsageCollector {
     this.fileCache = new Map();
     this.conversationContexts = new Map();
     this.lastSnapshot = null;
+    this.lastSummariesSig = '';
+    this.lastSummariesMap = new Map();
+    this.lastPriceBookVersion = 0;
+    this.lastSnapshotCollectedAt = 0;
+    this.dirty = true;
+  }
+
+  async loadSummariesCached() {
+    const dbPath = this.paths.summariesDb;
+    if (!dbPath || !fs.existsSync(dbPath)) {
+      this.lastSummariesSig = '';
+      this.lastSummariesMap = new Map();
+      return this.lastSummariesMap;
+    }
+    try {
+      const sig = await this.fileSignature(dbPath);
+      if (sig === this.lastSummariesSig) {
+        return this.lastSummariesMap;
+      }
+      this.lastSummariesMap = loadConversationSummaries(dbPath);
+      this.lastSummariesSig = sig;
+      return this.lastSummariesMap;
+    } catch {
+      return this.lastSummariesMap;
+    }
   }
 
   async fileSignature(dbPath) {
@@ -768,7 +793,7 @@ export class LocalUsageCollector {
             this.conversationContexts.set(cleanId, entry);
             return entry;
           }
-          const summaries = loadConversationSummaries(this.paths.summariesDb);
+          const summaries = await this.loadSummariesCached();
           const summaryMeta = summaries.get(cleanId) || null;
           const scanned = scanConversationDb(dbPath, summaryMeta);
           this.fileCache.set(dbPath, {
@@ -776,6 +801,7 @@ export class LocalUsageCollector {
             title: scanned.title,
             data: scanned,
           });
+          this.dirty = true;
           const entry = {
             conversationId: scanned.convId,
             title: scanned.title,
@@ -801,7 +827,7 @@ export class LocalUsageCollector {
 
   async collect() {
     const convDir = this.paths.conversationsDir;
-    const summaries = loadConversationSummaries(this.paths.summariesDb);
+    const summaries = await this.loadSummariesCached();
 
     let entries = [];
     if (convDir && fs.existsSync(convDir)) {
@@ -811,15 +837,34 @@ export class LocalUsageCollector {
 
     const activePaths = new Set();
     const convResults = [];
+    let anyChanged = false;
+
+    // Batch-stat DB signatures concurrently to avoid serial I/O latency across many conversations.
+    const STAT_CONCURRENCY = 16;
+    const sigByPath = new Map();
+    for (let i = 0; i < entries.length; i += STAT_CONCURRENCY) {
+      const batch = entries.slice(i, i + STAT_CONCURRENCY);
+      await Promise.all(
+        batch.map(async (entry) => {
+          const fullPath = path.join(convDir, entry.name);
+          try {
+            sigByPath.set(fullPath, await this.fileSignature(fullPath));
+          } catch {
+            // Skip transiently unreadable DB.
+          }
+        })
+      );
+    }
 
     for (const entry of entries) {
       const fullPath = path.join(convDir, entry.name);
       activePaths.add(fullPath);
+      const sig = sigByPath.get(fullPath);
+      if (!sig) continue;
       const convId = path.basename(entry.name, '.db');
       const summaryMeta = summaries.get(convId) || null;
 
       try {
-        const sig = await this.fileSignature(fullPath);
         const cached = this.fileCache.get(fullPath);
         if (
           cached &&
@@ -831,6 +876,7 @@ export class LocalUsageCollector {
           convResults.push(cached.data);
           continue;
         }
+        anyChanged = true;
         const scanned = scanConversationDb(fullPath, summaryMeta);
         this.fileCache.set(fullPath, {
           sig,
@@ -844,8 +890,26 @@ export class LocalUsageCollector {
     }
 
     for (const key of this.fileCache.keys()) {
-      if (!activePaths.has(key)) this.fileCache.delete(key);
+      if (!activePaths.has(key)) {
+        this.fileCache.delete(key);
+        anyChanged = true;
+      }
     }
+
+    const priceBookVersion = Number(this.priceBook?.state?.fetchedAt || 0);
+    const nowMs = Date.now();
+    if (
+      !anyChanged &&
+      !this.dirty &&
+      this.lastSnapshot &&
+      priceBookVersion === this.lastPriceBookVersion &&
+      nowMs - this.lastSnapshotCollectedAt < 60_000
+    ) {
+      return this.lastSnapshot;
+    }
+    this.dirty = false;
+    this.lastPriceBookVersion = priceBookVersion;
+    this.lastSnapshotCollectedAt = nowMs;
 
     // Deduplicate across all files on the same device using responseId / messageId / convId:genIdx.
     const seen = new Map();

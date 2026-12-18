@@ -88,9 +88,12 @@ function findExternalModernNode(configuredPath = '') {
   return null;
 }
 
-function httpJsonRequest(port, method, urlPath, bodyText = '') {
+function httpJsonRequest(port, method, urlPath, bodyText = '', controlToken = '') {
   return new Promise((resolve, reject) => {
     const headers = {};
+    if (controlToken) {
+      headers['x-agy-sync-token'] = controlToken;
+    }
     if (bodyText) {
       headers['Content-Type'] = 'application/json';
       headers['Content-Length'] = Buffer.byteLength(bodyText);
@@ -334,7 +337,7 @@ async function createWorkerClient(extensionDir, runtimeRoot, configuredNodePath)
     nodeBin,
     pluginDataDir: info.pluginDataDir || '',
     async handleApi(urlStr, method = 'GET', bodyText = '') {
-      return httpJsonRequest(info.port, String(method || 'GET').toUpperCase(), urlStr || '/', bodyText);
+      return httpJsonRequest(info.port, String(method || 'GET').toUpperCase(), urlStr || '/', bodyText, info.token || '');
     },
     async dispose() {
       try {

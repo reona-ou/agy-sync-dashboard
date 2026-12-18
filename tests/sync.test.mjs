@@ -438,12 +438,13 @@ test('WebDAV sync and settings endpoints handle MKCOL/PROPFIND/PUT/GET, testConn
     await new Promise((r) => dashServer.listen(0, '127.0.0.1', r));
     const dashPort = dashServer.address().port;
     const base = `http://127.0.0.1:${dashPort}`;
+    const postHeaders = { 'Content-Type': 'application/json', 'x-agy-sync-token': 'davtok' };
 
     // Test bad credentials first
     const badTest = await (
       await fetch(`${base}/api/settings/test`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: postHeaders,
         body: JSON.stringify({
           syncMode: 'webdav',
           webdav: { url: `http://127.0.0.1:${davPort}/dav`, remotePath: '/agy-sync-dashboard', username: 'demo', password: 'wrong' },
@@ -457,7 +458,7 @@ test('WebDAV sync and settings endpoints handle MKCOL/PROPFIND/PUT/GET, testConn
     const saved = await (
       await fetch(`${base}/api/settings`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: postHeaders,
         body: JSON.stringify({
           syncMode: 'webdav',
           webdav: { url: `http://127.0.0.1:${davPort}/dav`, remotePath: '/agy-sync-dashboard', username: 'demo', password: 'secret-pass' },
@@ -476,7 +477,7 @@ test('WebDAV sync and settings endpoints handle MKCOL/PROPFIND/PUT/GET, testConn
     const savedAgain = await (
       await fetch(`${base}/api/settings`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: postHeaders,
         body: JSON.stringify({
           syncMode: 'webdav',
           webdav: { url: `http://127.0.0.1:${davPort}/dav`, remotePath: '/agy-sync-dashboard', username: 'demo' },
@@ -500,14 +501,14 @@ test('WebDAV sync and settings endpoints handle MKCOL/PROPFIND/PUT/GET, testConn
     assert.equal(ver1.totalTokens, 3000);
     assert.ok(ver1.revision >= 1);
 
-    await fetch(`${base}/api/sync`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    await fetch(`${base}/api/sync`, { method: 'POST', headers: postHeaders, body: '{}' });
     const ver2 = await (await fetch(`${base}/api/version`)).json();
     assert.ok(ver2.revision >= ver1.revision);
     // Verify language persistence for zh-CN / en / ja and fallback for invalid value
     const jaRes = await (
       await fetch(`${base}/api/settings`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: postHeaders,
         body: JSON.stringify({ language: 'ja' }),
       })
     ).json();
@@ -516,7 +517,7 @@ test('WebDAV sync and settings endpoints handle MKCOL/PROPFIND/PUT/GET, testConn
     const invalidLangRes = await (
       await fetch(`${base}/api/settings`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: postHeaders,
         body: JSON.stringify({ language: 'fr' }),
       })
     ).json();
@@ -2002,10 +2003,11 @@ test('updater checks GitHub releases, safely extracts tar.gz, and updates instal
         pluginConfig: path.join(tmpRoot, 'missing.json'),
       },
     });
-    const server = createStandaloneHttpServer(service);
+    const server = createStandaloneHttpServer(service, { controlToken: 'upd-tok' });
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const port = server.address().port;
     const base = `http://127.0.0.1:${port}`;
+    const postHeaders = { 'Content-Type': 'application/json', 'x-agy-sync-token': 'upd-tok' };
 
     try {
       const initSettings = await (await fetch(`${base}/api/settings`)).json();
@@ -2013,7 +2015,7 @@ test('updater checks GitHub releases, safely extracts tar.gz, and updates instal
       const disabledSettings = await (
         await fetch(`${base}/api/settings`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: postHeaders,
           body: JSON.stringify({ checkUpdatesOnStartup: false }),
         })
       ).json();
@@ -2026,7 +2028,7 @@ test('updater checks GitHub releases, safely extracts tar.gz, and updates instal
       assert.equal(checkRes.canSelfUpdate, true);
       assert.equal(checkRes.vsixAsset.name, 'agy-sync-dashboard-vscode-1.8.0.vsix');
 
-      const applyRes = await (await fetch(`${base}/api/update/apply`, { method: 'POST', body: '{}' })).json();
+      const applyRes = await (await fetch(`${base}/api/update/apply`, { method: 'POST', headers: postHeaders, body: '{}' })).json();
       assert.equal(applyRes.updated, true);
       assert.equal(applyRes.version, '1.8.0');
       assert.equal(applyRes.restartRequired, true);

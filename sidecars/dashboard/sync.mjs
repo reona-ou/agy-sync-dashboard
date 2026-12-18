@@ -1025,7 +1025,14 @@ export class SyncManager {
     const cleanId = String(deviceId || '').trim();
     const cleanName = String(newDeviceName || '').trim();
     if (!cleanId || !cleanName) return false;
-    const mirrorDir = path.join(this.remoteMirrorsDir, cleanId);
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(cleanId) || cleanId === '.' || cleanId === '..') {
+      throw new Error('Invalid remote deviceId');
+    }
+    const resolvedRoot = path.resolve(this.remoteMirrorsDir);
+    const mirrorDir = path.resolve(resolvedRoot, cleanId);
+    if (!mirrorDir.startsWith(resolvedRoot + path.sep)) {
+      throw new Error('Invalid remote deviceId');
+    }
     const metaPath = path.join(mirrorDir, 'meta.json');
     const meta = readJsonSafe(metaPath, null);
     if (meta && typeof meta === 'object') {
@@ -1528,7 +1535,7 @@ export class SyncManager {
           const probeFile = path.join(devicesDir, `.probe-${process.pid}.tmp`);
           await fsp.writeFile(probeFile, 'ok', 'utf8');
           await fsp.unlink(probeFile);
-          const { peerSnapshots, conflictFiles } = await this.readAllPeerSnapshots(dir);
+          const { peerSnapshots, conflictFiles } = await this.readAllPeerSnapshots(dir, { useCache: false });
           result.folder = {
             ok: true,
             syncDir: dir,
@@ -1562,7 +1569,7 @@ export class SyncManager {
     const targetPath = path.join(devicesDir, `${snapshot.deviceId}.json`);
     // Prefix with `.syncthing.` so Syncthing treats this file as an ignored temporary artifact during write.
     const tmpPath = path.join(devicesDir, `.syncthing.${snapshot.deviceId}.${process.pid}.tmp`);
-    await fsp.writeFile(tmpPath, JSON.stringify(snapshot, null, 2) + '\n', 'utf8');
+    await fsp.writeFile(tmpPath, JSON.stringify(snapshot) + '\n', 'utf8');
     try {
       await renameWithRetry(tmpPath, targetPath);
     } catch (err) {
@@ -1572,16 +1579,19 @@ export class SyncManager {
     return targetPath;
   }
 
-  async readAllPeerSnapshots(syncDir) {
+  async readAllPeerSnapshots(syncDir, { useCache = true } = {}) {
     const devicesDir = path.join(syncDir, 'devices');
     const conflictFiles = [];
     const peerSnapshots = [];
+    if (useCache && !this.localPeerCache) this.localPeerCache = new Map();
 
     if (!fs.existsSync(devicesDir)) {
+      if (useCache) this.localPeerCache.clear();
       return { peerSnapshots, conflictFiles };
     }
 
     const entries = await fsp.readdir(devicesDir, { withFileTypes: true });
+    const seenPaths = useCache ? new Set() : null;
     for (const entry of entries) {
       if (!entry.isFile()) continue;
       const name = entry.name;
@@ -1593,9 +1603,32 @@ export class SyncManager {
       if (!name.endsWith('.json')) continue;
 
       const fullPath = path.join(devicesDir, name);
-      const parsed = readJsonSafe(fullPath, null);
-      const safe = sanitizePeerSnapshot(parsed);
-      if (safe) peerSnapshots.push(safe);
+      if (useCache) seenPaths.add(fullPath);
+      try {
+        let sig = '';
+        if (useCache) {
+          const st = await fsp.stat(fullPath);
+          sig = `${Math.floor(st.mtimeMs)}:${st.size}`;
+          const cached = this.localPeerCache.get(fullPath);
+          if (cached && cached.sig === sig) {
+            if (cached.snapshot) peerSnapshots.push(cached.snapshot);
+            continue;
+          }
+        }
+        const raw = await fsp.readFile(fullPath, 'utf8');
+        const parsed = JSON.parse(raw);
+        const safe = sanitizePeerSnapshot(parsed);
+        if (useCache) this.localPeerCache.set(fullPath, { sig, snapshot: safe });
+        if (safe) peerSnapshots.push(safe);
+      } catch {
+        // Ignore transiently unreadable or malformed peer snapshot.
+      }
+    }
+
+    if (useCache) {
+      for (const key of this.localPeerCache.keys()) {
+        if (!seenPaths.has(key)) this.localPeerCache.delete(key);
+      }
     }
 
     return { peerSnapshots, conflictFiles };
@@ -1820,8 +1853,8 @@ export class SyncManager {
                   recipients,
                 });
                 return {
-                  payload: JSON.stringify(envelope, null, 2) + '\n',
-                  hash: `${computeSnapshotContentHash(safe)}:${keySetHash}`,
+                  payload: JSON.stringify(envelope) + '\n',
+                  hash: `${computeSnapshotContentHash(safe)}:${keySetHash}:x25519-dh`,
                   encrypted: true,
                 };
               } catch (err) {
@@ -1830,7 +1863,7 @@ export class SyncManager {
             }
             const redacted = sanitizeSnapshotForRemote(snapshot, { redactTitles: true });
             return {
-              payload: JSON.stringify(redacted, null, 2) + '\n',
+              payload: JSON.stringify(redacted) + '\n',
               hash: computeSnapshotContentHash(redacted),
               encrypted: false,
             };

@@ -136,8 +136,18 @@ function readDashboardVersion(pluginRoot = PLUGIN_ROOT) {
 
 const DASHBOARD_VERSION = readDashboardVersion();
 
+const staticFileCache = new Map();
+
 function readStatic(file) {
-  return fs.readFileSync(path.join(HERE, file), 'utf8');
+  const fullPath = path.join(HERE, file);
+  const st = fs.statSync(fullPath);
+  const cached = staticFileCache.get(fullPath);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    return cached.content;
+  }
+  const content = fs.readFileSync(fullPath, 'utf8');
+  staticFileCache.set(fullPath, { mtimeMs: st.mtimeMs, size: st.size, content });
+  return content;
 }
 
 function buildThemeCss(theme) {
@@ -239,10 +249,22 @@ export async function createDashboardService(options = {}) {
     };
   }
 
+  let lastActiveSessionSig = '';
   function getLatestHookSession() {
-    const onDisk = readJsonSafe(activeSessionFile, null);
-    if (onDisk?.conversationId && Number(onDisk.updatedAt || 0) > Number(lastHookSession?.updatedAt || 0)) {
-      lastHookSession = onDisk;
+    try {
+      const st = fs.statSync(activeSessionFile);
+      const sig = `${Math.floor(st.mtimeMs)}:${st.size}`;
+      if (sig !== lastActiveSessionSig) {
+        const onDisk = readJsonSafe(activeSessionFile, null);
+        if (onDisk !== null) {
+          lastActiveSessionSig = sig;
+          if (onDisk?.conversationId && Number(onDisk.updatedAt || 0) > Number(lastHookSession?.updatedAt || 0)) {
+            lastHookSession = onDisk;
+          }
+        }
+      }
+    } catch {
+      // active-session.json does not exist yet.
     }
     return lastHookSession;
   }
@@ -635,8 +657,10 @@ export async function createDashboardService(options = {}) {
 
   async function getDashboard({ forceSync = false, forceQuota = false, forceWebDav = false, convId = 'auto' } = {}) {
     const configuredIntervalMs = Number(syncManager.lastMerged?.settings?.syncIntervalMs || 30_000);
-    const staleMs = Math.max(15_000, configuredIntervalMs);
-    const stale = !syncManager.lastMerged || Date.now() - syncManager.lastSyncAt > staleMs;
+    const baseStaleMs = Math.max(15_000, configuredIntervalMs);
+    // Allow slight timer jitter so periodic force:false refreshes do not skip a full cycle.
+    const staleMs = baseStaleMs - Math.min(2_000, Math.round(baseStaleMs * 0.05));
+    const stale = !syncManager.lastMerged || Date.now() - syncManager.lastSyncAt >= staleMs;
     const synced = forceSync || stale ? await runSync({ forceWebDav: Boolean(forceWebDav) }) : syncManager.lastMerged;
     const [rawQuota, hostTheme, sessionContext] = await Promise.all([
       quotaClient.fetch(forceQuota).catch((err) => ({
@@ -982,6 +1006,14 @@ async function readJsonBody(req, maxBytes = 32 * 1024) {
   return JSON.parse(raw);
 }
 
+function tokensEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 export function createStandaloneHttpServer(service, options = {}) {
   const controlToken = options.controlToken || crypto.randomBytes(16).toString('hex');
 
@@ -995,7 +1027,8 @@ export function createStandaloneHttpServer(service, options = {}) {
 
     const url = new URL(req.url || '/', `http://${host}`);
     const origin = req.headers.origin;
-    const sameOrigin = !origin || origin === `http://${host}`;
+    const expectedOrigin = `http://${host}`;
+    const sameOrigin = !origin || origin === expectedOrigin;
     if (!sameOrigin) {
       res.writeHead(403);
       res.end();
@@ -1009,6 +1042,20 @@ export function createStandaloneHttpServer(service, options = {}) {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(body));
     };
+
+    // All state-mutating POST endpoints require either a browser same-origin header
+    // or a valid local runtime control token.
+    if (req.method === 'POST') {
+      const tokenHeader = Array.isArray(req.headers['x-agy-sync-token'])
+        ? req.headers['x-agy-sync-token'][0]
+        : req.headers['x-agy-sync-token'];
+      const hasValidOrigin = origin === expectedOrigin;
+      const hasValidToken = tokensEqual(tokenHeader, controlToken);
+      if (!hasValidOrigin && !hasValidToken) {
+        sendJson(403, { error: 'Invalid sync token' });
+        return;
+      }
+    }
 
     try {
       if (url.pathname === '/api/version' && req.method === 'GET') {
@@ -1033,12 +1080,6 @@ export function createStandaloneHttpServer(service, options = {}) {
       }
 
       if (url.pathname === '/api/sync' && req.method === 'POST') {
-        const tokenHeader = req.headers['x-agy-sync-token'];
-        // Allow same-origin UI requests or CLI/hook requests presenting our local runtime token.
-        if (!origin && tokenHeader && tokenHeader !== controlToken) {
-          sendJson(403, { error: 'Invalid sync token' });
-          return;
-        }
         const parsed = await readJsonBody(req).catch(() => ({}));
         if (parsed?.conversationId) {
           service.recordActiveSession?.(parsed);
@@ -1491,7 +1532,10 @@ async function startRuntime() {
     // Ephemeral local loopback control server so hooks can notify the live sidecar immediately.
     controlServer = http.createServer(async (req, res) => {
       if (req.url === '/api/sync' && req.method === 'POST') {
-        if (req.headers['x-agy-sync-token'] !== controlToken) {
+        const tokenHeader = Array.isArray(req.headers['x-agy-sync-token'])
+          ? req.headers['x-agy-sync-token'][0]
+          : req.headers['x-agy-sync-token'];
+        if (!tokensEqual(tokenHeader, controlToken)) {
           res.writeHead(403);
           res.end();
           return;

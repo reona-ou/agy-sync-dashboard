@@ -2960,7 +2960,7 @@
     const intervalMs = Math.max(3000, Number(state.refreshIntervalMs || 30000));
     state.fullRefreshTimer = setInterval(() => {
       if (document.hidden) return;
-      void loadDashboard({ force: true }).catch(() => {});
+      void loadDashboard({ force: false }).catch(() => {});
     }, intervalMs);
   }
 
@@ -3793,6 +3793,7 @@
           .map((c) => `${c.conversationId}|${c.usedTokens || 0}|${c.maxContextTokens || 0}|${c.isRunning ? 1 : 0}`)
           .join(';');
         const ctxChanged = Boolean(verCtxSig && verCtxSig !== state.lastContextSig);
+        hasActiveRunning = Boolean(ver?.runningCount > 0 || ver?.activeIsRunning);
         if (revChanged) {
           if (!state.inFlightLoad) {
             await loadDashboard().catch(() => {});
@@ -3807,14 +3808,20 @@
       }
     };
 
-    setInterval(() => {
-      void checkForUpdates();
-    }, 1000);
+    let hasActiveRunning = false;
+    const scheduleVersionPoll = () => {
+      const delayMs = hasActiveRunning ? 1000 : 3000;
+      setTimeout(async () => {
+        await checkForUpdates();
+        scheduleVersionPoll();
+      }, delayMs);
+    };
+    scheduleVersionPoll();
 
     setInterval(() => {
       if (document.hidden || !state.dashboard || state.inFlightLoad) return;
       renderAll(state.dashboard);
-    }, 15000);
+    }, 60000);
 
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {

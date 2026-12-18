@@ -15,6 +15,9 @@ import {
 } from '../sidecars/dashboard/e2e.mjs';
 import { sanitizePeerSnapshot, sanitizeSnapshotForRemote } from '../sidecars/dashboard/snapshot-sanitizer.mjs';
 import { describeWebDavTransport } from '../sidecars/dashboard/transport.mjs';
+import { createDashboardService, createStandaloneHttpServer } from '../sidecars/dashboard/main.mjs';
+import { extractTarGzBuffer } from '../sidecars/dashboard/updater.mjs';
+import zlib from 'node:zlib';
 
 process.env.AG_SYNC_SECRET_STORE = 'file';
 
@@ -318,7 +321,7 @@ test('two devices converge with zero-config E2E and keep titles out of remote fi
     assert.equal(snapshots.length, 2);
     for (const [, body] of snapshots) {
       assert.equal(body.includes('Secret A') || body.includes('Secret B'), false);
-      assert.match(body, /"v": 2/);
+      assert.match(body, /"v":\s*2/);
     }
     const pubFiles = [...files.keys()].filter((name) => name.endsWith('.pub'));
     assert.equal(pubFiles.length, 2);
@@ -351,8 +354,8 @@ test('disabling E2E uploads redacted plaintext instead of conversation titles', 
     const own = [...files.entries()].find(([name]) => name.endsWith('.json'));
     assert.ok(own);
     assert.equal(own[1].includes('Sensitive local title'), false);
-    assert.match(own[1], /"titleRedacted": true/);
-    assert.equal(own[1].includes('"v": 2'), false);
+    assert.match(own[1], /"titleRedacted":\s*true/);
+    assert.equal(/"v":\s*2/.test(own[1]), false);
     assert.equal(files.size, 1);
   } finally {
     await new Promise((resolve) => server.close(resolve));
@@ -402,10 +405,146 @@ test('legacy plaintext peer snapshots remain readable after the encrypted upgrad
     assert.ok(files.get(legacyPath).includes('Legacy title'));
     const own = [...files.entries()].find(([name]) => name.endsWith('.json') && !name.endsWith('legacy-peer-1.json'));
     assert.ok(own);
-    assert.match(own[1], /"v": 2/);
+    assert.match(own[1], /"v":\s*2/);
     assert.equal(own[1].includes('Local title'), false);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('E2E rejects forged envelopes claiming a pinned sender publicKey without sender privateKey', () => {
+  const alice = generateDeviceKeyPair();
+  const bob = generateDeviceKeyPair();
+  const eve = generateDeviceKeyPair();
+  const snapshot = validSnapshot({ deviceId: 'alice-1' });
+  const forged = encryptSnapshot(snapshot, {
+    senderId: 'alice-1',
+    privateKey: eve.privateKey,
+    publicKey: eve.publicKey,
+    recipients: [{ deviceId: 'bob-1', publicKey: bob.publicKey }],
+  });
+  // Attacker replaces sender.publicKey with Alice's pinned key.
+  forged.sender.publicKey = alice.publicKey;
+  assert.throws(() =>
+    decryptSnapshot(forged, {
+      recipientId: 'bob-1',
+      privateKey: bob.privateKey,
+      knownSenderPublicKey: alice.publicKey,
+    })
+  );
+
+  // Stripping senderAuth must be rejected by default to prevent downgrade.
+  const downgraded = { ...forged };
+  delete downgraded.senderAuth;
+  assert.throws(
+    () =>
+      decryptSnapshot(downgraded, {
+        recipientId: 'bob-1',
+        privateKey: bob.privateKey,
+        knownSenderPublicKey: alice.publicKey,
+      }),
+    (err) => err.code === 'unauthenticated-sender'
+  );
+});
+
+test('standalone HTTP server blocks unauthenticated POST requests without same-origin or controlToken', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-auth-test-'));
+  const manager = makeManager(tmpRoot, 'local', 'Auth test');
+  const service = await createDashboardService({
+    syncManager: manager,
+    quotaClient: { async fetch() { return { connected: false, groups: [], fetchedAt: Date.now() }; } },
+    paths: {
+      pluginDataDir: path.join(tmpRoot, 'local'),
+      pluginConfig: path.join(tmpRoot, 'cfg.json'),
+      conversationsDir: path.join(tmpRoot, 'c'),
+      summariesDb: path.join(tmpRoot, 's.db'),
+    },
+  });
+  const server = createStandaloneHttpServer(service, { controlToken: 'secret-tok' });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    // Missing both Origin and x-agy-sync-token must be rejected on all POST routes.
+    for (const route of ['/api/sync', '/api/settings', '/api/settings/test', '/api/devices/archive']) {
+      const res = await fetch(`${base}${route}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(res.status, 403, `${route} must reject missing token`);
+    }
+
+    // Wrong token must be rejected.
+    const badTok = await fetch(`${base}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-agy-sync-token': 'wrong' },
+      body: '{}',
+    });
+    assert.equal(badTok.status, 403);
+
+    // Valid token succeeds.
+    const okTok = await fetch(`${base}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-agy-sync-token': 'secret-tok' },
+      body: '{}',
+    });
+    assert.equal(okTok.status, 200);
+
+    // Browser same-origin succeeds.
+    const okOrigin = await fetch(`${base}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ language: 'en' }),
+    });
+    assert.equal(okOrigin.status, 200);
+  } finally {
+    await new Promise((r) => server.close(r));
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('updateRemoteMirrorDeviceName rejects path traversal deviceIds', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-trav-test-'));
+  try {
+    const manager = makeManager(tmpRoot, 'local', 'Traversal test');
+    await assert.rejects(() => manager.updateRemoteMirrorDeviceName('../outside', 'Evil'), /Invalid remote deviceId/);
+    await assert.rejects(() => manager.updateRemoteMirrorDeviceName('a/b', 'Evil'), /Invalid remote deviceId/);
+    await assert.rejects(() => manager.updateRemoteMirrorDeviceName('..', 'Evil'), /Invalid remote deviceId/);
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('extractTarGzBuffer enforces maxBytes against oversized uncompressed payloads', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-tar-limit-'));
+  try {
+    const hugeZeros = Buffer.alloc(1024 * 64, 0);
+    const gz = zlib.gzipSync(hugeZeros);
+    await assert.rejects(() => extractTarGzBuffer(gz, tmpRoot, { maxBytes: 1024 }));
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('WebDAV PROPFIND enforces response size limit', async () => {
+  const client = new WebDavSyncClient({
+    fetchImpl: async () =>
+      new Response('x'.repeat(5 * 1024 * 1024), {
+        status: 207,
+        headers: { 'Content-Type': 'application/xml' },
+      }),
+  });
+  client.ensuredKey = 'http://127.0.0.1:9/dav|/agy-sync-dashboard|u';
+  await assert.rejects(
+    () =>
+      client.listRemoteDeviceFiles({
+        url: 'http://127.0.0.1:9/dav',
+        remotePath: '/agy-sync-dashboard',
+        username: 'u',
+        password: 'p',
+      }),
+    /Response too large/
+  );
 });

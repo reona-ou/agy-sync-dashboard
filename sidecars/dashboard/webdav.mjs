@@ -5,6 +5,7 @@ export const DEFAULT_WEBDAV_REMOTE_PATH = '/agy-sync-dashboard';
 const REQUEST_TIMEOUT_MS = 12_000;
 const DEFAULT_UPLOAD_KEEPALIVE_MS = 60 * 60_000;
 const MAX_PUBLIC_KEY_BYTES = 64 * 1024;
+const MAX_PROPFIND_BYTES = 4 * 1024 * 1024;
 
 export function isRateLimitedStatus(status) {
   return status === 429 || status === 503;
@@ -351,7 +352,7 @@ export class WebDavSyncClient {
       throw this.createHttpError(res, 'PROPFIND');
     }
 
-    const xml = await res.text();
+    const xml = await readTextLimited(res, MAX_PROPFIND_BYTES);
     const entries = parsePropfindXml(xml, { extensions: ['.json', '.pub'] });
     const conflictFiles = entries.filter((e) => e.isConflict).map((e) => e.name);
     const files = entries.filter((e) => !e.isConflict && e.kind === 'snapshot');
@@ -540,7 +541,7 @@ export class WebDavSyncClient {
         cfg
       );
       if (prop.status === 207 || prop.status === 200) {
-        const xml = await prop.text();
+        const xml = await readTextLimited(prop, MAX_PROPFIND_BYTES);
         const entries = parsePropfindXml(xml, { extensions: ['.json'] });
         return { exists: true, etag: entries[0]?.etag || '' };
       }

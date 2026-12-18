@@ -54,9 +54,15 @@ export function isEncryptedEnvelope(value) {
   return Boolean(value) && typeof value === 'object' && Number(value.v) === E2E_VERSION && value.alg === E2E_ALG;
 }
 
-function deriveWrapKey(sharedSecret, epkBase64, senderId, recipientId) {
-  const info = Buffer.from(`${WRAP_AAD_PREFIX}|${senderId}|${recipientId}`, 'utf8');
-  return Buffer.from(crypto.hkdfSync('sha256', sharedSecret, unb64(epkBase64), info, 32));
+function deriveWrapKey(ephemeralShared, staticShared, epkBase64, senderId, recipientId, mode = 'x25519-dh') {
+  const ikm = staticShared ? Buffer.concat([ephemeralShared, staticShared]) : ephemeralShared;
+  const info = Buffer.from(
+    mode === 'x25519-dh'
+      ? `${WRAP_AAD_PREFIX}|${mode}|${senderId}|${recipientId}`
+      : `${WRAP_AAD_PREFIX}|${senderId}|${recipientId}`,
+    'utf8'
+  );
+  return Buffer.from(crypto.hkdfSync('sha256', ikm, unb64(epkBase64), info, 32));
 }
 
 function encryptAesGcm(key, plaintext, aad, iv = crypto.randomBytes(12)) {
@@ -77,8 +83,10 @@ function decryptAesGcm(key, ivBase64, tagBase64, dataBase64, aad) {
  * Encrypt a snapshot for a set of device public keys.
  *
  * The snapshot content key is random per upload and wrapped once per recipient
- * with an ephemeral X25519 key. Always includes the sender as a recipient so a
- * single-device setup remains decryptable after a restart.
+ * using dual X25519 DH (ephemeral + sender static key) so recipients can
+ * cryptographically authenticate the pinned sender public key. Always includes
+ * the sender as a recipient so a single-device setup remains decryptable after
+ * a restart.
  */
 export function encryptSnapshot(snapshot, options = {}) {
   const senderId = String(options.senderId || '').trim();
@@ -86,7 +94,7 @@ export function encryptSnapshot(snapshot, options = {}) {
   const privateKeyBase64 = String(options.privateKey || '');
   const publicKeyBase64 = validatePublicKey(options.publicKey);
   if (!publicKeyBase64) throw new Error('E2E sender public key is invalid');
-  importPrivateKey(privateKeyBase64); // fail fast on a corrupt key
+  const senderPrivateKey = importPrivateKey(privateKeyBase64);
 
   const recipients = new Map();
   const addRecipient = (deviceId, publicKey) => {
@@ -111,12 +119,17 @@ export function encryptSnapshot(snapshot, options = {}) {
 
   const wrappedRecipients = Object.create(null);
   for (const [recipientId, recipientPublicKey] of recipients) {
-    const shared = crypto.diffieHellman({
+    const recipientKeyObj = importPublicKey(recipientPublicKey);
+    const ephemeralShared = crypto.diffieHellman({
       privateKey: ephemeral.privateKey,
-      publicKey: importPublicKey(recipientPublicKey),
+      publicKey: recipientKeyObj,
     });
-    const wrapKey = deriveWrapKey(shared, epk, senderId, recipientId);
-    const wrapAad = `${WRAP_AAD_PREFIX}|${senderId}|${recipientId}`;
+    const staticShared = crypto.diffieHellman({
+      privateKey: senderPrivateKey,
+      publicKey: recipientKeyObj,
+    });
+    const wrapKey = deriveWrapKey(ephemeralShared, staticShared, epk, senderId, recipientId, 'x25519-dh');
+    const wrapAad = `${WRAP_AAD_PREFIX}|x25519-dh|${senderId}|${recipientId}`;
     const wrapped = encryptAesGcm(wrapKey, contentKey, wrapAad);
     wrappedRecipients[recipientId] = {
       iv: wrapped.iv,
@@ -128,6 +141,7 @@ export function encryptSnapshot(snapshot, options = {}) {
   return {
     v: E2E_VERSION,
     alg: E2E_ALG,
+    senderAuth: 'x25519-dh',
     sender: {
       deviceId: senderId,
       publicKey: publicKeyBase64,
@@ -143,7 +157,10 @@ export function encryptSnapshot(snapshot, options = {}) {
 
 /**
  * Decrypt an envelope addressed to this device. `knownSenderPublicKey`, when
- * supplied, pins the sender's identity and rejects a replaced key.
+ * supplied, pins the sender's identity and rejects a replaced key. Dual DH
+ * (`senderAuth: 'x25519-dh'`) is enforced by default so an attacker cannot
+ * forge an envelope carrying a pinned `sender.publicKey` without possessing
+ * the sender's private key.
  */
 export function decryptSnapshot(envelope, options = {}) {
   if (!isEncryptedEnvelope(envelope)) throw new Error('Not an E2E snapshot envelope');
@@ -168,12 +185,30 @@ export function decryptSnapshot(envelope, options = {}) {
     throw err;
   }
 
-  const shared = crypto.diffieHellman({
-    privateKey: importPrivateKey(privateKeyBase64),
+  const recipientPrivateKey = importPrivateKey(privateKeyBase64);
+  const ephemeralShared = crypto.diffieHellman({
+    privateKey: recipientPrivateKey,
     publicKey: importPublicKey(envelope.epk),
   });
-  const wrapKey = deriveWrapKey(shared, envelope.epk, senderId, recipientId);
-  const wrapAad = `${WRAP_AAD_PREFIX}|${senderId}|${recipientId}`;
+
+  const useLegacy = envelope.senderAuth !== 'x25519-dh' && options.allowLegacyUnauthenticated === true;
+  if (envelope.senderAuth !== 'x25519-dh' && !useLegacy) {
+    const err = new Error('E2E envelope lacks sender authentication');
+    err.code = 'unauthenticated-sender';
+    throw err;
+  }
+
+  const staticShared = useLegacy
+    ? null
+    : crypto.diffieHellman({
+        privateKey: recipientPrivateKey,
+        publicKey: importPublicKey(senderPublicKey),
+      });
+  const mode = useLegacy ? 'legacy' : 'x25519-dh';
+  const wrapKey = deriveWrapKey(ephemeralShared, staticShared, envelope.epk, senderId, recipientId, mode);
+  const wrapAad = useLegacy
+    ? `${WRAP_AAD_PREFIX}|${senderId}|${recipientId}`
+    : `${WRAP_AAD_PREFIX}|x25519-dh|${senderId}|${recipientId}`;
   const contentKey = decryptAesGcm(wrapKey, recipient.iv, recipient.tag, recipient.key, wrapAad);
 
   const contentAad = `${CONTENT_AAD_PREFIX}|${senderId}|${E2E_VERSION}`;

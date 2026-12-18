@@ -190,20 +190,6 @@ async function discoverMacPorts(pids) {
 }
 
 async function discoverLinuxPorts(pids) {
-  const inodesByPid = new Map();
-  const wantedInodes = new Map();
-  for (const pid of pids) {
-    try {
-      const fds = await readdir(`/proc/${pid}/fd`);
-      for (const fd of fds) {
-        try {
-          const link = await readFile(`/proc/${pid}/fdinfo/${fd}`, 'utf8').catch(() => '');
-          void link;
-        } catch {}
-      }
-    } catch {}
-  }
-  // Parse /proc/<pid>/fd symlinks via readlink-like fs or ss fallback
   try {
     const { stdout } = await exec('ss', ['-tlnp'], { timeout: 3000, maxBuffer: 2 * 1024 * 1024 });
     const out = new Map();
@@ -221,8 +207,6 @@ async function discoverLinuxPorts(pids) {
     }
     return out;
   } catch {
-    void inodesByPid;
-    void wantedInodes;
     return new Map();
   }
 }

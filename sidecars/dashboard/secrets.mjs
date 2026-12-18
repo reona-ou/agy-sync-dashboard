@@ -342,13 +342,21 @@ export class SecretStore {
       }
       this.cache.set(ref, secret);
       return { ok: true, store: this.kind };
-    } catch {
-      // Last-resort fallback keeps the user's credential instead of failing the save.
+    } catch (err) {
+      // Last-resort fallback keeps the user's credential instead of failing the save,
+      // but explicitly flags the downgrade so callers/UI can surface a warning.
+      const previousStore = this.kind;
       try {
         await this._setFileEntry(ref, Buffer.from(secret, 'utf8').toString('base64'), 'file');
         this.cache.set(ref, secret);
         this.kind = 'file';
-        return { ok: true, store: 'file' };
+        return {
+          ok: true,
+          store: 'file',
+          downgraded: previousStore !== 'file',
+          previousStore,
+          warning: err?.message || String(err),
+        };
       } catch {
         return { ok: false, store: this.kind };
       }

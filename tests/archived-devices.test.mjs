@@ -185,10 +185,11 @@ test('HTTP endpoints /api/devices/archive, unarchive, and delete-archived update
       quotaClient: { async fetch() { return { connected: false, groups: [], fetchedAt: Date.now() }; } },
       paths: { agyDir: tmpRoot, pluginConfig: path.join(tmpRoot, 'config.json'), pluginDataDir: dataDir, conversationsDir: path.join(tmpRoot, 'c'), summariesDb: path.join(tmpRoot, 's.db') },
     });
-    server = createStandaloneHttpServer(service);
+    server = createStandaloneHttpServer(service, { controlToken: 'arch-tok' });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const addr = server.address();
     const base = `http://127.0.0.1:${addr.port}`;
+    const postHeaders = { 'Content-Type': 'application/json', 'x-agy-sync-token': 'arch-tok' };
 
     // Prime dashboard so lastPeerSnapshotsById is populated
     const dash0 = await (await fetch(`${base}/api/dashboard`)).json();
@@ -197,7 +198,7 @@ test('HTTP endpoints /api/devices/archive, unarchive, and delete-archived update
     const archResp = await (
       await fetch(`${base}/api/devices/archive`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: postHeaders,
         body: JSON.stringify({ deviceId: peerId }),
       })
     ).json();
@@ -208,7 +209,7 @@ test('HTTP endpoints /api/devices/archive, unarchive, and delete-archived update
     const unarchResp = await (
       await fetch(`${base}/api/devices/unarchive`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: postHeaders,
         body: JSON.stringify({ deviceId: peerId }),
       })
     ).json();
@@ -217,7 +218,7 @@ test('HTTP endpoints /api/devices/archive, unarchive, and delete-archived update
 
     await fetch(`${base}/api/devices/archive`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: postHeaders,
       body: JSON.stringify({ deviceId: peerId }),
     });
     await fs.unlink(path.join(devicesDir, `${peerId}.json`));
@@ -225,7 +226,7 @@ test('HTTP endpoints /api/devices/archive, unarchive, and delete-archived update
     const delResp = await (
       await fetch(`${base}/api/devices/delete-archived`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: postHeaders,
         body: JSON.stringify({ deviceId: peerId }),
       })
     ).json();

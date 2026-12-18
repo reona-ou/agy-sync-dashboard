@@ -9,6 +9,8 @@ export const GITHUB_RELEASES_LATEST_API = `https://api.github.com/repos/${GITHUB
 export const GITHUB_RELEASES_LATEST_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
 export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
 export const RUNTIME_ITEMS = ['plugin.json', 'hooks.json', 'package.json', 'assets', 'compat', 'hooks', 'sidecars'];
+export const MAX_UPDATE_ARCHIVE_BYTES = 32 * 1024 * 1024;
+export const MAX_EXTRACTED_TAR_BYTES = 64 * 1024 * 1024;
 
 /**
  * Parse a semver-like version string into [major, minor, patch].
@@ -80,7 +82,8 @@ function parsePaxRecords(dataBuf) {
  */
 export async function extractTarGzBuffer(gzBuffer, destDir, options = {}) {
   const stripComponents = Number.isInteger(options.stripComponents) ? options.stripComponents : 1;
-  const tarBuf = zlib.gunzipSync(gzBuffer);
+  const maxBytes = Number.isInteger(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : MAX_EXTRACTED_TAR_BYTES;
+  const tarBuf = zlib.gunzipSync(gzBuffer, { maxOutputLength: maxBytes });
   const resolvedDest = path.resolve(destDir);
   await fsp.mkdir(resolvedDest, { recursive: true });
 
@@ -441,7 +444,29 @@ export async function applySidecarUpdate({
   if (!res.ok) {
     throw new Error(`Failed to download update archive (HTTP ${res.status})`);
   }
-  const gzBuffer = Buffer.from(await res.arrayBuffer());
+  let gzBuffer;
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > MAX_UPDATE_ARCHIVE_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Error('Update archive exceeds size limit');
+      }
+      chunks.push(Buffer.from(value));
+    }
+    gzBuffer = Buffer.concat(chunks);
+  } else {
+    gzBuffer = Buffer.from(await res.arrayBuffer());
+    if (gzBuffer.byteLength > MAX_UPDATE_ARCHIVE_BYTES) {
+      throw new Error('Update archive exceeds size limit');
+    }
+  }
 
   const stagingDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'agy-sync-update-'));
   try {
