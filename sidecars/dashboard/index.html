@@ -2,28 +2,71 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
   <title>Antigravity Sync Dashboard</title>
   <script src="preload.js"></script>
-  <link rel="stylesheet" href="theme.css?v=1.11.0">
-  <link rel="stylesheet" href="styles.css?v=1.11.0">
+  <link rel="stylesheet" href="theme.css?v=1.13.4">
+  <script id="theme-init">
+  try {
+    var pref = localStorage.getItem('app-theme') || 'auto';
+    var hostMode = getComputedStyle(document.documentElement).getPropertyValue('--theme-mode').trim();
+    var isDark = hostMode === 'dark' ? true : hostMode === 'light' ? false : !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    var theme = pref === 'dark' || (pref === 'auto' && isDark) ? 'dark' : 'light';
+    document.documentElement.dataset.theme = theme;
+    var meta = document.querySelector('meta[name="color-scheme"]');
+    if (meta) meta.content = theme === 'dark' ? 'dark' : 'light';
+  } catch (_) {}
+  </script>
+  <link rel="stylesheet" href="styles.css?v=1.13.4">
 </head>
 <body>
   <div class="shell">
-    <header class="topbar">
+    <header class="topbar" id="app-topbar">
       <div class="brand-row">
         <div class="brand-left">
           <span class="brand-dot" id="sync-dot" aria-hidden="true">
-            <svg class="brand-star-svg" viewBox="0 0 16 16" fill="none">
-              <path d="M8 1L9.9 6.1L15 8L9.9 9.9L8 15L6.1 9.9L1 8L6.1 6.1L8 1Z" fill="currentColor"/>
+            <svg class="brand-star-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+              <path d="M3 3v5h5"/>
+              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+              <path d="M16 16h5v5"/>
             </svg>
           </span>
-          <h1 class="brand-title" id="ui-title">Sync Dashboard</h1>
+          <div class="brand-titles">
+            <h1 class="brand-title" id="ui-title">Sync Dashboard</h1>
+          </div>
         </div>
         <div class="brand-actions">
           <button type="button" class="tag accent update-pill" id="btn-update-pill" hidden></button>
           <span class="status-pill" id="sync-badge">--</span>
+          <div class="theme-menu-wrap">
+            <button type="button" class="m3e-icon-btn" id="btn-theme" aria-label="切换主题" title="切换主题" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-menu">
+              <svg class="m3e-ico" id="theme-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4"/>
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+              </svg>
+            </button>
+            <div class="m3e-menu" id="theme-menu" role="menu" aria-label="主题模式" hidden>
+              <button type="button" class="m3e-menu-item" role="menuitemradio" data-theme-pref="auto" aria-checked="true">
+                <span class="m3e-menu-item-label" id="ui-theme-auto">跟随系统</span>
+                <svg class="m3e-menu-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+              </button>
+              <button type="button" class="m3e-menu-item" role="menuitemradio" data-theme-pref="light" aria-checked="false">
+                <span class="m3e-menu-item-label" id="ui-theme-light">浅色（蓝白）</span>
+                <svg class="m3e-menu-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+              </button>
+              <button type="button" class="m3e-menu-item" role="menuitemradio" data-theme-pref="dark" aria-checked="false">
+                <span class="m3e-menu-item-label" id="ui-theme-dark">深色（深夜蓝）</span>
+                <svg class="m3e-menu-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+              </button>
+            </div>
+          </div>
           <button type="button" class="icon-btn" id="btn-sync" aria-label="立即同步" title="立即同步">
+            <svg class="sync-btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+              <path d="M21 3v6h-6"/>
+            </svg>
             <span class="btn-label" id="ui-sync-label">同步</span>
           </button>
         </div>
@@ -69,7 +112,12 @@
           <div id="settings-local-pane" class="stack">
           <article class="card settings-card">
           <div class="card-head">
-            <h2 class="card-title" id="ui-settings-title">多设备同步配置</h2>
+            <div class="card-head-main">
+              <span class="card-icon-badge" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+              </span>
+              <h2 class="card-title" id="ui-settings-title">多设备同步配置</h2>
+            </div>
             <div class="card-head-tags">
               <span class="mono tag accent" id="settings-version" hidden>--</span>
               <span class="mono tag" id="settings-device-id">--</span>
@@ -125,7 +173,12 @@
                 <label class="field">
                   <span class="field-label" id="ui-label-davpass">应用密码</span>
                   <div class="input-with-btn">
-                    <input class="input" id="input-dav-pass" name="davPass" type="password" placeholder="输入密码 / 应用密码" autocomplete="current-password">
+                    <div class="input-password-wrap">
+                      <input class="input input-password" id="input-dav-pass" name="davPass" type="password" placeholder="输入密码 / 应用密码" autocomplete="current-password">
+                      <button type="button" class="m3e-icon-btn compact pwd-toggle-btn" id="btn-toggle-davpass" data-pwd-target="input-dav-pass" aria-pressed="false" aria-label="显示密码" title="显示密码">
+                        <svg class="m3e-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                      </button>
+                    </div>
                     <button type="button" class="chip-btn" id="btn-clear-davpass" hidden>清除</button>
                   </div>
                 </label>
@@ -193,7 +246,12 @@
           <div id="settings-remote-pane" class="stack" hidden>
             <article class="card settings-card">
               <div class="card-head">
-                <h2 class="card-title" id="ui-remote-page-title">远程设备同步配置</h2>
+                <div class="card-head-main">
+                  <span class="card-icon-badge" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+                  </span>
+                  <h2 class="card-title" id="ui-remote-page-title">远程设备同步配置</h2>
+                </div>
                 <div class="card-head-tags">
                   <span class="tag accent" id="remote-page-status">已连接</span>
                   <span class="mono tag" id="remote-page-device-id">--</span>
@@ -258,7 +316,12 @@
                     <label class="field">
                       <span class="field-label" id="ui-remote-label-davpass">应用密码</span>
                       <div class="input-with-btn">
-                        <input class="input" id="input-remote-dav-pass" name="remoteDavPass" type="password" placeholder="输入密码 / 应用密码" autocomplete="off">
+                        <div class="input-password-wrap">
+                          <input class="input input-password" id="input-remote-dav-pass" name="remoteDavPass" type="password" placeholder="输入密码 / 应用密码" autocomplete="off">
+                          <button type="button" class="m3e-icon-btn compact pwd-toggle-btn" id="btn-toggle-remote-davpass" data-pwd-target="input-remote-dav-pass" aria-pressed="false" aria-label="显示密码" title="显示密码">
+                            <svg class="m3e-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                          </button>
+                        </div>
                         <button type="button" class="chip-btn" id="btn-remote-clear-davpass" hidden>清除</button>
                       </div>
                     </label>
@@ -312,6 +375,25 @@
       </section>
     </main>
   </div>
-  <script src="app.js?v=1.11.0"></script>
+
+  <dialog class="m3e-dialog" id="m3e-confirm-dialog" aria-labelledby="m3e-dialog-title" aria-describedby="m3e-dialog-body">
+    <form method="dialog" class="m3e-dialog-form">
+      <div class="m3e-dialog-head">
+        <span class="m3e-dialog-icon" id="m3e-dialog-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
+        </span>
+        <h3 class="m3e-dialog-title" id="m3e-dialog-title">确认操作</h3>
+      </div>
+      <p class="m3e-dialog-body" id="m3e-dialog-body"></p>
+      <div class="m3e-dialog-actions">
+        <button type="submit" value="cancel" class="m3e-text-btn" id="m3e-dialog-cancel">取消</button>
+        <button type="submit" value="confirm" class="primary-btn" id="m3e-dialog-confirm">确认</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="snackbar-host" id="m3e-snackbar-host" aria-live="polite" aria-atomic="false"></div>
+
+  <script src="app.js?v=1.13.4"></script>
 </body>
 </html>

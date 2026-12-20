@@ -196,6 +196,16 @@
       },
       labelInterval: '自动刷新周期 (秒)',
       labelLang: '界面语言',
+      themeBtnLabel: '切换主题',
+      themeMenuLabel: '主题模式',
+      themeAuto: '跟随系统',
+      themeLight: '浅色（蓝白）',
+      themeDark: '深色（深夜蓝）',
+      showPassword: '显示密码',
+      hidePassword: '隐藏密码',
+      dialogConfirmTitle: '确认操作',
+      dialogConfirmBtn: '确认',
+      dialogCancelBtn: '取消',
       saveBtn: '保存并立即同步',
       savingBtn: '保存中…',
       savedMsg: '已保存并完成同步',
@@ -447,6 +457,16 @@
       },
       labelInterval: 'Refresh Interval (s)',
       labelLang: 'Language',
+      themeBtnLabel: 'Switch theme',
+      themeMenuLabel: 'Theme mode',
+      themeAuto: 'Follow system',
+      themeLight: 'Light (Blue-White)',
+      themeDark: 'Dark (Midnight Blue)',
+      showPassword: 'Show password',
+      hidePassword: 'Hide password',
+      dialogConfirmTitle: 'Confirm action',
+      dialogConfirmBtn: 'Confirm',
+      dialogCancelBtn: 'Cancel',
       saveBtn: 'Save & Sync Now',
       savingBtn: 'Saving…',
       savedMsg: 'Saved and synced',
@@ -698,6 +718,16 @@
       },
       labelInterval: '自動更新間隔 (秒)',
       labelLang: '表示言語',
+      themeBtnLabel: 'テーマを切替',
+      themeMenuLabel: 'テーマモード',
+      themeAuto: 'システムに従う',
+      themeLight: 'ライト（ブルーホワイト）',
+      themeDark: 'ダーク（ミッドナイトブルー）',
+      showPassword: 'パスワードを表示',
+      hidePassword: 'パスワードを隠す',
+      dialogConfirmTitle: '操作の確認',
+      dialogConfirmBtn: '確認',
+      dialogCancelBtn: 'キャンセル',
       saveBtn: '保存して今すぐ同期',
       savingBtn: '保存中…',
       savedMsg: '保存して同期しました',
@@ -769,7 +799,6 @@
     devicesPeriod: '5h',
     devicesModel: 'all',
     archivedCollapsed: false,
-    confirmDeleteDeviceId: '',
     deviceActionPending: '',
     deviceActionError: '',
     modelsPeriod: '5h',
@@ -838,33 +867,80 @@
     return 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
   }
 
+  const THEME_PREF_KEY = 'app-theme';
+  let themeSwitchTimer = null;
+
+  function getThemePref() {
+    try {
+      const v = localStorage.getItem(THEME_PREF_KEY);
+      if (v === 'light' || v === 'dark' || v === 'auto') return v;
+    } catch {}
+    return 'auto';
+  }
+
+  function resolveAutoIsDark(hint) {
+    const root = document.documentElement;
+    const cs = getComputedStyle(root);
+    const bgRaw = cs.getPropertyValue('--background').trim();
+    const bgParsed = parseCssColor(bgRaw);
+    if (bgParsed) return luminance(bgParsed) < 0.45;
+    if (hint?.mode === 'light') return false;
+    if (hint?.mode === 'dark') return true;
+    if (window.matchMedia) return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    return false;
+  }
+
+  function updateThemeUi(pref, resolvedTheme) {
+    const items = document.querySelectorAll('#theme-menu [data-theme-pref]');
+    items.forEach((btn) => {
+      btn.setAttribute('aria-checked', String(btn.dataset.themePref === pref));
+    });
+    const iconEl = document.getElementById('theme-btn-icon');
+    if (iconEl) {
+      iconEl.innerHTML =
+        resolvedTheme === 'dark'
+          ? '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/>'
+          : '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>';
+    }
+  }
+
+  function applyResolvedTheme(theme, pref, animate = false) {
+    const root = document.documentElement;
+    if (animate && root.dataset.theme !== theme) {
+      root.classList.add('theme-switching');
+      clearTimeout(themeSwitchTimer);
+      themeSwitchTimer = setTimeout(() => root.classList.remove('theme-switching'), 250);
+    }
+    root.dataset.theme = theme;
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    if (meta) meta.content = theme === 'dark' ? 'dark' : 'light';
+    updateThemeUi(pref, theme);
+  }
+
+  function setThemePref(pref) {
+    const safePref = pref === 'light' || pref === 'dark' ? pref : 'auto';
+    try {
+      localStorage.setItem(THEME_PREF_KEY, safePref);
+    } catch {}
+    state.lastThemeSig = '';
+    const isDark = safePref === 'dark' || (safePref === 'auto' && resolveAutoIsDark(state.hostThemeHint));
+    applyResolvedTheme(isDark ? 'dark' : 'light', safePref, true);
+  }
+
   function syncHostTheme(hostThemeHint) {
     if (hostThemeHint !== undefined) {
       state.hostThemeHint = hostThemeHint;
     }
+    const pref = getThemePref();
     const hint = state.hostThemeHint;
     const root = document.documentElement;
-    const cs = getComputedStyle(root);
-    const bgRaw = cs.getPropertyValue('--background').trim();
-
-    const sig = `${bgRaw}|${hint?.mode || ''}`;
+    const bgRaw = getComputedStyle(root).getPropertyValue('--background').trim();
+    const sig = `${pref}|${bgRaw}|${hint?.mode || ''}`;
     if (sig === state.lastThemeSig && root.dataset.theme) return;
     state.lastThemeSig = sig;
 
-    const bgParsed = parseCssColor(bgRaw);
-
-    let isDark = true;
-    if (bgParsed) {
-      isDark = luminance(bgParsed) < 0.45;
-    } else if (hint?.mode === 'light') {
-      isDark = false;
-    } else if (hint?.mode === 'dark') {
-      isDark = true;
-    } else if (window.matchMedia) {
-      isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    }
-
-    root.dataset.theme = isDark ? 'dark' : 'light';
+    const isDark = pref === 'dark' || (pref === 'auto' && resolveAutoIsDark(hint));
+    applyResolvedTheme(isDark ? 'dark' : 'light', pref, false);
   }
 
   function watchHostTheme() {
@@ -889,9 +965,189 @@
     if (window.matchMedia) {
       const mq = window.matchMedia('(prefers-color-scheme: dark)');
       if (typeof mq.addEventListener === 'function') {
-        mq.addEventListener('change', () => syncHostTheme());
+        mq.addEventListener('change', () => {
+          state.lastThemeSig = '';
+          syncHostTheme();
+        });
       }
     }
+  }
+
+  function setupThemeMenu() {
+    const btn = document.getElementById('btn-theme');
+    const menu = document.getElementById('theme-menu');
+    if (!btn || !menu) return;
+    const items = Array.from(menu.querySelectorAll('[data-theme-pref]'));
+
+    const closeMenu = (restoreFocus = false) => {
+      if (menu.hidden) return;
+      menu.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) btn.focus();
+    };
+
+    const openMenu = () => {
+      menu.hidden = false;
+      btn.setAttribute('aria-expanded', 'true');
+      const checked = items.find((i) => i.getAttribute('aria-checked') === 'true') || items[0];
+      requestAnimationFrame(() => checked?.focus());
+    };
+
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (menu.hidden) openMenu();
+      else closeMenu(false);
+    });
+
+    btn.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+        if (menu.hidden) {
+          e.preventDefault();
+          openMenu();
+        }
+      }
+    });
+
+    menu.addEventListener('keydown', (e) => {
+      const idx = items.indexOf(document.activeElement);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeMenu(true);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        items[(idx + 1) % items.length]?.focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        items[(idx - 1 + items.length) % items.length]?.focus();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        items[0]?.focus();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        items[items.length - 1]?.focus();
+      }
+    });
+
+    items.forEach((item) => {
+      item.addEventListener('click', () => {
+        setThemePref(item.dataset.themePref);
+        closeMenu(true);
+      });
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!menu.hidden && !menu.contains(e.target) && !btn.contains(e.target)) {
+        closeMenu(false);
+      }
+    });
+  }
+
+  function setupTopbarScroll() {
+    const bar = document.getElementById('app-topbar');
+    if (!bar) return;
+    const sync = () => bar.classList.toggle('is-stuck', window.scrollY > 4);
+    sync();
+    window.addEventListener('scroll', sync, { passive: true });
+  }
+
+  function setupPasswordToggles() {
+    document.querySelectorAll('[data-pwd-target]').forEach((btn) => {
+      const input = document.getElementById(btn.dataset.pwdTarget);
+      if (!input) return;
+      btn.addEventListener('click', () => {
+        const dict = t();
+        const show = input.type === 'password';
+        input.type = show ? 'text' : 'password';
+        btn.setAttribute('aria-pressed', String(show));
+        const pwdLabel = show ? dict.hidePassword : dict.showPassword;
+        btn.setAttribute('aria-label', pwdLabel);
+        btn.setAttribute('title', pwdLabel);
+        const svg = btn.querySelector('svg');
+        if (svg) {
+          svg.innerHTML = show
+            ? '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.4 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.6 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/>'
+            : '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>';
+        }
+      });
+    });
+  }
+
+  function showSnackbar(message, opts = {}) {
+    const host = document.getElementById('m3e-snackbar-host');
+    if (!host || !message) return;
+    while (host.children.length >= 3) {
+      host.firstElementChild?.remove();
+    }
+    const tone = opts.tone === 'err' ? 'is-err' : opts.tone === 'good' ? 'is-good' : '';
+    const duration = opts.duration || (opts.tone === 'err' ? 4200 : 2600);
+    const toast = el('div', { className: `snackbar ${tone}`.trim(), role: 'status' }, [
+      el('span', { className: 'snackbar-dot', 'aria-hidden': 'true' }),
+      el('span', { text: String(message) }),
+    ]);
+    let dismissed = false;
+    const dismiss = () => {
+      if (dismissed) return;
+      dismissed = true;
+      toast.classList.add('is-leaving');
+      setTimeout(() => toast.remove(), 220);
+    };
+    toast.addEventListener('click', dismiss);
+    host.appendChild(toast);
+    setTimeout(dismiss, duration);
+  }
+
+  function openConfirmDialog({ title, message, confirmText, cancelText, danger = true }) {
+    const dict = t();
+    const dlg = document.getElementById('m3e-confirm-dialog');
+    if (!dlg || typeof dlg.showModal !== 'function') {
+      const promptMsg = [title || dict.dialogConfirmTitle, message].filter(Boolean).join('\n');
+      return Promise.resolve(typeof window.confirm === 'function' ? window.confirm(promptMsg) : false);
+    }
+    const titleEl = document.getElementById('m3e-dialog-title');
+    const bodyEl = document.getElementById('m3e-dialog-body');
+    const cancelBtn = document.getElementById('m3e-dialog-cancel');
+    const confirmBtn = document.getElementById('m3e-dialog-confirm');
+    if (titleEl) titleEl.textContent = title || dict.dialogConfirmTitle;
+    if (bodyEl) bodyEl.textContent = message || '';
+    if (cancelBtn) cancelBtn.textContent = cancelText || dict.dialogCancelBtn;
+    if (confirmBtn) {
+      confirmBtn.textContent = confirmText || dict.dialogConfirmBtn;
+      confirmBtn.classList.toggle('danger', Boolean(danger));
+    }
+    dlg.returnValue = '';
+    return new Promise((resolve) => {
+      const onClose = () => {
+        const confirmed = dlg.returnValue === 'confirm';
+        dlg.returnValue = '';
+        resolve(confirmed);
+      };
+      dlg.addEventListener('close', onClose, { once: true });
+      dlg.showModal();
+      requestAnimationFrame(() => cancelBtn?.focus());
+    });
+  }
+
+  const CARD_ICON_PATHS = {
+    context: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    quota: '<path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>',
+    totals: '<rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/>',
+    trend: '<path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/>',
+    recent: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    devices: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+    archived: '<rect x="2" y="4" width="20" height="5" rx="2"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/>',
+    models: '<path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/>',
+  };
+
+  function makeCardHead(title, iconKey, trailing = []) {
+    const badge = document.createElement('span');
+    badge.className = 'card-icon-badge';
+    badge.setAttribute('aria-hidden', 'true');
+    badge.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${CARD_ICON_PATHS[iconKey] || CARD_ICON_PATHS.totals}</svg>`;
+    const main = el('div', { className: 'card-head-main' }, [
+      badge,
+      el('h2', { className: 'card-title', text: title }),
+    ]);
+    return el('div', { className: 'card-head' }, [main, ...trailing.filter(Boolean)]);
   }
 
   function t() {
@@ -1257,6 +1513,19 @@
     syncBtnEl.setAttribute('aria-label', dict.syncBtnTitle);
     syncBtnEl.setAttribute('title', dict.syncBtnTitle);
     document.getElementById('ui-sync-label').textContent = state.syncing ? dict.syncingBtn : dict.syncBtn;
+    const themeBtnEl = document.getElementById('btn-theme');
+    if (themeBtnEl) {
+      themeBtnEl.setAttribute('aria-label', dict.themeBtnLabel);
+      themeBtnEl.setAttribute('title', dict.themeBtnLabel);
+    }
+    const themeMenuEl = document.getElementById('theme-menu');
+    if (themeMenuEl) themeMenuEl.setAttribute('aria-label', dict.themeMenuLabel);
+    document.querySelectorAll('[data-pwd-target]').forEach((btn) => {
+      const target = document.getElementById(btn.dataset.pwdTarget);
+      const label = target && target.type === 'text' ? dict.hidePassword : dict.showPassword;
+      btn.setAttribute('aria-label', label);
+      btn.setAttribute('title', label);
+    });
     const tablistEl = document.getElementById('ui-tablist');
     if (tablistEl) tablistEl.setAttribute('aria-label', dict.tablistAria);
     const loadingEl = document.getElementById('ui-loading');
@@ -1297,6 +1566,9 @@
       const node = document.getElementById(id);
       if (node) node.textContent = text;
     };
+    setTxt('ui-theme-auto', dict.themeAuto);
+    setTxt('ui-theme-light', dict.themeLight);
+    setTxt('ui-theme-dark', dict.themeDark);
     setTxt('ui-remote-page-title', dict.remotePageTitle);
     setTxt('ui-remote-how-title', dict.remoteHowTitle);
     setTxt('remote-how-desc', dict.remoteHowDesc);
@@ -1351,6 +1623,7 @@
       badge.textContent = dict.badgeLocalOnly;
     } else if (status.mode === 'sync-error') {
       dot.classList.add('err');
+      badge.classList.add('err');
       badge.textContent = dict.badgeSyncErr;
       badge.title = status.error || '';
     } else {
@@ -1527,11 +1800,11 @@
       rightTagText = localLatestGen.displayName;
     }
 
-    const headChildren = [el('h2', { className: 'card-title', text: dict.ctxTitle })];
-    if (rightTagText) {
-      headChildren.push(el('span', { className: 'tag accent', text: rightTagText, title: rightTagText }));
-    }
-    card.appendChild(el('div', { className: 'card-head' }, headChildren));
+    card.appendChild(
+      makeCardHead(dict.ctxTitle, 'context', [
+        rightTagText ? el('span', { className: 'tag accent', text: rightTagText, title: rightTagText }) : null,
+      ])
+    );
 
     if (!activeList.length && !localLatestGen) {
       card.appendChild(el('p', { className: 'empty-note', text: dict.ctxEmpty }));
@@ -1581,15 +1854,14 @@
   function buildQuotaCard(quota, models) {
     const dict = t();
     const card = el('article', { className: 'card' });
-    const head = el('div', { className: 'card-head' }, [
-      el('h2', { className: 'card-title', text: dict.quotaTitle }),
-      el('span', {
-        className: 'tag',
-        text: quota?.maskedEmail ? `${quota.maskedEmail}${quota.planName ? ` · ${quota.planName}` : ''}` : dict.quotaNote,
-        title: quota?.maskedEmail ? `${quota.maskedEmail}${quota.planName ? ` · ${quota.planName}` : ''}` : dict.quotaNote,
-      }),
-    ]);
-    card.appendChild(head);
+    const quotaTagText = quota?.maskedEmail
+      ? `${quota.maskedEmail}${quota.planName ? ` · ${quota.planName}` : ''}`
+      : dict.quotaNote;
+    card.appendChild(
+      makeCardHead(dict.quotaTitle, 'quota', [
+        el('span', { className: 'tag', text: quotaTagText, title: quotaTagText }),
+      ])
+    );
 
     if (!quota?.connected || !quota.groups?.length) {
       card.appendChild(el('p', { className: 'empty-note', text: dict.quotaOffline }));
@@ -1753,8 +2025,7 @@
 
     const card = el('article', { className: 'card' });
     card.appendChild(
-      el('div', { className: 'card-head' }, [
-        el('h2', { className: 'card-title', text: dict.trendTitle }),
+      makeCardHead(dict.trendTitle, 'trend', [
         el('span', {
           className: maxVal > 0 ? 'tag accent' : 'tag',
           text: maxVal > 0 ? `${dict.trendPeak} ${fmtTokens(maxVal)}` : '14d',
@@ -1841,8 +2112,7 @@
     // Totals KPI card
     const totalsCard = el('article', { className: 'card' });
     totalsCard.appendChild(
-      el('div', { className: 'card-head' }, [
-        el('h2', { className: 'card-title', text: dict.totalsTitle }),
+      makeCardHead(dict.totalsTitle, 'totals', [
         el('span', { className: 'tag accent', text: dict.deviceCountTag(merged.deviceCount) }),
       ])
     );
@@ -1902,11 +2172,7 @@
         activeConvIds.add(data.sessionContext.current.conversationId);
       }
       const convCard = el('article', { className: 'card' });
-      convCard.appendChild(
-        el('div', { className: 'card-head' }, [
-          el('h2', { className: 'card-title', text: dict.recentTitle }),
-        ])
-      );
+      convCard.appendChild(makeCardHead(dict.recentTitle, 'recent'));
       const list = el('div', { className: 'conv-list' });
       for (const c of merged.recentConversations.slice(0, 8)) {
         const live = liveConvMap.get(c.conversationId);
@@ -2163,8 +2429,7 @@
 
         const card = el('article', { className: 'card' });
         card.appendChild(
-          el('div', { className: 'card-head' }, [
-            el('h2', { className: 'card-title', text: dict.devicesTitle }),
+          makeCardHead(dict.devicesTitle, 'devices', [
             el('span', { className: 'tag', text: dict.deviceCountTag(data.merged.deviceCount) }),
           ])
         );
@@ -2302,7 +2567,6 @@
                 })
               );
             } else {
-              const confirmingDelete = state.confirmDeleteDeviceId === dev.deviceId;
               actions.appendChild(
                 el('button', {
                   type: 'button',
@@ -2315,17 +2579,24 @@
               actions.appendChild(
                 el('button', {
                   type: 'button',
-                  className: confirmingDelete ? 'mini-btn danger' : 'mini-btn',
-                  text: confirmingDelete ? dict.confirmDeleteArchived : dict.deleteArchivedDevice,
+                  className: 'mini-btn danger',
+                  text: dict.deleteArchivedDevice,
                   disabled: busy,
-                  onClick: () => {
-                    if (state.confirmDeleteDeviceId !== dev.deviceId) {
-                      state.confirmDeleteDeviceId = dev.deviceId;
-                      if (state.dashboard) renderDevices(state.dashboard, { fromUserAction: true });
-                      return;
+                  onClick: async () => {
+                    const ok = await openConfirmDialog({
+                      title: dict.deleteArchivedDevice,
+                      message: `${dev.deviceName} (${dev.deviceId})`,
+                      confirmText: dict.confirmDeleteArchived || dict.deleteArchivedDevice,
+                      cancelText: dict.dialogCancelBtn,
+                      danger: true,
+                    });
+                    if (!ok) return;
+                    const deleted = await runDeviceAction('/api/devices/delete-archived', dev.deviceId);
+                    if (deleted) {
+                      showSnackbar(`${dict.deleteArchivedDevice}: ${dev.deviceName}`, { tone: 'good' });
+                    } else if (state.deviceActionError) {
+                      showSnackbar(state.deviceActionError, { tone: 'err' });
                     }
-                    state.confirmDeleteDeviceId = '';
-                    void runDeviceAction('/api/devices/delete-archived', dev.deviceId);
                   },
                 })
               );
@@ -2369,8 +2640,7 @@
         if (archivedDevices.length > 0) {
           const archCard = el('article', { className: 'card' });
           archCard.appendChild(
-            el('div', { className: 'card-head' }, [
-              el('h2', { className: 'card-title', text: dict.archivedDevicesTitle }),
+            makeCardHead(dict.archivedDevicesTitle, 'archived', [
               el('div', { className: 'card-head-actions' }, [
                 el('span', { className: 'tag archived', text: dict.deviceCountTag(archivedDevices.length) }),
                 el('button', {
@@ -2437,8 +2707,7 @@
 
         const card = el('article', { className: 'card' });
         card.appendChild(
-          el('div', { className: 'card-head' }, [
-            el('h2', { className: 'card-title', text: dict.modelsTitle }),
+          makeCardHead(dict.modelsTitle, 'models', [
             allModels.length ? el('span', { className: 'tag', text: dict.modelCountTag(activeModels.length) }) : null,
           ])
         );
@@ -2978,7 +3247,7 @@
   }
 
   async function runDeviceAction(endpoint, deviceId) {
-    if (!deviceId || state.deviceActionPending) return;
+    if (!deviceId || state.deviceActionPending) return false;
     state.deviceActionPending = deviceId;
     state.deviceActionError = '';
     if (state.dashboard) renderDevices(state.dashboard, { fromUserAction: true });
@@ -2992,8 +3261,10 @@
       } else {
         await loadDashboard(true);
       }
+      return true;
     } catch (err) {
       state.deviceActionError = err?.message || String(err);
+      return false;
     } finally {
       state.deviceActionPending = '';
       if (state.dashboard) renderDevices(state.dashboard, { fromUserAction: true });
@@ -3106,6 +3377,9 @@
         body: '{}',
       });
       renderAll(data);
+      showSnackbar(t().badgeSynced(data?.merged?.deviceCount || 1), { tone: 'good' });
+    } catch (err) {
+      showSnackbar(err?.message || t().badgeSyncErr, { tone: 'err' });
     } finally {
       state.syncing = false;
       btn.disabled = false;
@@ -3574,11 +3848,14 @@
           await loadDashboard({ force: true });
         }
         feedback.textContent = t().savedMsg;
+        showSnackbar(t().savedMsg, { tone: 'good' });
         setTimeout(() => {
           feedback.textContent = '';
         }, 3000);
       } catch (err) {
-        feedback.textContent = err?.message || 'Error';
+        const msg = err?.message || 'Error';
+        feedback.textContent = msg;
+        showSnackbar(msg, { tone: 'err' });
       } finally {
         saveBtn.disabled = false;
         saveBtn.textContent = t().saveBtn;
@@ -3726,11 +4003,14 @@
           await loadDashboard({ force: true });
           if (state.dashboard) renderRemoteSettingsPane(state.dashboard, true);
           feedback.textContent = t().remoteSavedMsg;
+          showSnackbar(t().remoteSavedMsg, { tone: 'good' });
           setTimeout(() => {
             feedback.textContent = '';
           }, 3000);
         } catch (err) {
-          feedback.textContent = err?.message || 'Error';
+          const msg = err?.message || 'Error';
+          feedback.textContent = msg;
+          showSnackbar(msg, { tone: 'err' });
         } finally {
           saveBtn.disabled = false;
           saveBtn.textContent = t().remoteSaveBtn;
@@ -3745,6 +4025,7 @@
       try {
         await navigator.clipboard?.writeText(cmd);
         btn.textContent = t().copiedCmdBtn;
+        showSnackbar(t().copiedCmdBtn, { tone: 'good' });
         setTimeout(() => {
           btn.textContent = t().copyCmdBtn;
         }, 2000);
@@ -3839,6 +4120,9 @@
   }
 
   watchHostTheme();
+  setupThemeMenu();
+  setupTopbarScroll();
+  setupPasswordToggles();
   setupTabs();
   setupActions();
   startAutoRefresh();

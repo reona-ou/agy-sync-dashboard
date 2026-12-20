@@ -142,6 +142,7 @@ function buildWebviewHtml(webview, extensionPath, runtimeRoot) {
 
   return rawHtml
     .replace('<head>', `<head>\n  <meta http-equiv="Content-Security-Policy" content="${csp}">`)
+    .replace('<script id="theme-init">', `<script id="theme-init" nonce="${nonce}">`)
     .replace('<script src="preload.js"></script>', `<script nonce="${nonce}" src="${bridgeUri}"></script>`)
     .replace(
       /<link rel="stylesheet" href="theme\.css[^"]*">/,
