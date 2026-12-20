@@ -884,6 +884,10 @@ html.theme-switching .m3e-dialog {
   display: none;
 }
 
+.panel:not([hidden]) {
+  animation: m3e-card-enter var(--spring-default-spatial-duration) var(--spring-default-spatial);
+}
+
 .stack {
   display: flex;
   flex-direction: column;
@@ -921,16 +925,8 @@ html.theme-switching .m3e-dialog {
   max-width: 100%;
   color: var(--md-sys-color-on-surface);
   box-shadow: var(--md-sys-elevation-1);
-  animation: m3e-card-enter var(--spring-default-spatial-duration) var(--spring-default-spatial) both;
-  animation-delay: calc(var(--item-index, 0) * 40ms);
   transition: box-shadow var(--spring-default-effects-duration) var(--easing-standard),
               border-color var(--spring-default-effects-duration) var(--easing-standard);
-}
-
-@supports (animation-delay: calc(sibling-index() * 40ms)) {
-  .card {
-    animation-delay: calc((sibling-index() - 1) * 40ms);
-  }
 }
 
 .card:hover {
@@ -2793,7 +2789,7 @@ select.input.filter-select {
     animation-iteration-count: 1 !important;
   }
 
-  .card {
+  .panel:not([hidden]) {
     animation: none !important;
   }
 
