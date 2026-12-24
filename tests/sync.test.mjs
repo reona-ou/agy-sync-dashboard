@@ -743,6 +743,8 @@ test('sessionContext tracks active conversation via live trajectories, hook upda
   });
   assert.equal(rpcCtx.usedTokens, 124600);
   assert.equal(rpcCtx.maxContextTokens, 512000);
+  assert.equal(rpcCtx.responseTokens, 600);
+  assert.equal(rpcCtx.thinkingTokens, 300);
 
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-ctx-srv-'));
   let server;

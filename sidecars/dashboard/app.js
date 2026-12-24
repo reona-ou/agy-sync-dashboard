@@ -253,6 +253,18 @@
       ctxActiveBadge: '活动',
       ctxPending: '该会话尚未产生模型调用，发送消息后将显示上下文占用。',
       ctxEmpty: '暂未检测到本地对话记录。',
+      ctxThinkTok: '思考',
+      ctxInstructionsTools: '指令与工具',
+      ctxConversation: '对话',
+      ctxFree: '剩余',
+      ctxCatSystem: '系统提示',
+      ctxCatTools: '工具定义',
+      ctxCatRules: '规则',
+      ctxCatSkills: '技能',
+      ctxCatSubagents: '子代理',
+      ctxCatPlugins: '插件',
+      ctxCatMcp: 'MCP',
+      ctxCatMessages: '对话消息',
       cacheRateShort: (v) => `命中率 ${v}`,
       inTok: '输入',
       outTok: '输出',
@@ -514,6 +526,18 @@
       ctxActiveBadge: 'Active',
       ctxPending: 'No model turns in this session yet. Send a message to see context usage.',
       ctxEmpty: 'No local conversations found yet.',
+      ctxThinkTok: 'Think',
+      ctxInstructionsTools: 'Instructions & tools',
+      ctxConversation: 'Conversation',
+      ctxFree: 'Free',
+      ctxCatSystem: 'System Prompt',
+      ctxCatTools: 'Tools',
+      ctxCatRules: 'Rules',
+      ctxCatSkills: 'Skills',
+      ctxCatSubagents: 'Subagents',
+      ctxCatPlugins: 'Plugins',
+      ctxCatMcp: 'MCP',
+      ctxCatMessages: 'Messages',
       cacheRateShort: (v) => `Hit ${v}`,
       inTok: 'In',
       outTok: 'Out',
@@ -775,6 +799,18 @@
       ctxActiveBadge: 'アクティブ',
       ctxPending: 'この会話ではまだモデル呼び出しがありません。メッセージ送信後に表示されます。',
       ctxEmpty: 'ローカルの会話履歴がまだ見つかりません。',
+      ctxThinkTok: '思考',
+      ctxInstructionsTools: '指示とツール',
+      ctxConversation: '会話',
+      ctxFree: '空き',
+      ctxCatSystem: 'システム指示',
+      ctxCatTools: 'ツール定義',
+      ctxCatRules: 'ルール',
+      ctxCatSkills: 'スキル',
+      ctxCatSubagents: 'サブエージェント',
+      ctxCatPlugins: 'プラグイン',
+      ctxCatMcp: 'MCP',
+      ctxCatMessages: '会話メッセージ',
       cacheRateShort: (v) => `ヒット率 ${v}`,
       inTok: '入力',
       outTok: '出力',
@@ -1160,7 +1196,13 @@
       for (const [k, v] of Object.entries(props)) {
         if (k === 'className') node.className = v;
         else if (k === 'text') node.textContent = v;
-        else if (k === 'style' && typeof v === 'object') Object.assign(node.style, v);
+        else if (k === 'style' && typeof v === 'object') {
+          for (const [sk, sv] of Object.entries(v)) {
+            if (sv === undefined || sv === null) continue;
+            if (sk.startsWith('--')) node.style.setProperty(sk, String(sv));
+            else node.style[sk] = sv;
+          }
+        }
         else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
         else if (typeof v === 'boolean') {
           if (v) node.setAttribute(k, '');
@@ -1639,9 +1681,171 @@
     return 'ok';
   }
 
+  function ctxBucketColor(key) {
+    if (key === 'instructions') return 'var(--ctx-cat-tools)';
+    if (key === 'conversation') return 'var(--ctx-cat-messages)';
+    return 'var(--ctx-cat-other)';
+  }
+
+  function ctxSubCategoryLabel(group, dict) {
+    const baseKey = String(group?.key || '').replace(/-\d+$/, '');
+    switch (baseKey) {
+      case 'system_prompt':
+        return dict.ctxCatSystem;
+      case 'tools':
+        return dict.ctxCatTools;
+      case 'rules':
+        return dict.ctxCatRules;
+      case 'skills':
+        return dict.ctxCatSkills;
+      case 'subagents':
+        return dict.ctxCatSubagents;
+      case 'plugins':
+        return dict.ctxCatPlugins;
+      case 'mcp_tools':
+        return dict.ctxCatMcp;
+      case 'messages':
+        return dict.ctxCatMessages;
+      default:
+        return group?.label || group?.key || '';
+    }
+  }
+
+  function fmtSharePct(ratio) {
+    const pct = Number(ratio || 0) * 100;
+    if (pct > 0 && pct < 0.1) return '<0.1%';
+    return `${pct.toFixed(1)}%`;
+  }
+
+  function scalePairToTotal(a, b, targetTotal) {
+    const safeA = Math.max(0, Number(a || 0));
+    const safeB = Math.max(0, Number(b || 0));
+    const target = Math.max(0, Math.round(Number(targetTotal || 0)));
+    const rawSum = safeA + safeB;
+    if (target <= 0 || rawSum <= 0) return [safeA, safeB];
+    if (rawSum === target) return [safeA, safeB];
+    const scaledA = Math.min(target, Math.round((safeA / rawSum) * target));
+    return [scaledA, target - scaledA];
+  }
+
+  function buildContextBreakdownBlock(sess, dict, ownerBox) {
+    const bd = sess?.contextBreakdown;
+    const rawGroups = Array.isArray(bd?.groups) ? bd.groups.filter((g) => Number(g?.tokens || 0) > 0) : [];
+    const rawInstr = Number(bd?.instructionsTokens || 0);
+    const rawConv = Number(bd?.conversationTokens || 0);
+    const usedTokens = Number(sess?.usedTokens || 0);
+    if (usedTokens <= 0 || (!rawGroups.length && rawInstr + rawConv <= 0)) return null;
+
+    const maxCtx = Number(sess.maxContextTokens || 0);
+    const instrBase =
+      rawInstr > 0 || rawConv > 0
+        ? rawInstr
+        : rawGroups.filter((g) => g.isOverhead).reduce((sum, g) => sum + Number(g.tokens || 0), 0);
+    const convBase =
+      rawInstr > 0 || rawConv > 0
+        ? rawConv
+        : rawGroups.filter((g) => !g.isOverhead).reduce((sum, g) => sum + Number(g.tokens || 0), 0);
+
+    const [instrTok, convTok] = scalePairToTotal(instrBase, convBase, usedTokens);
+    const freeTok = maxCtx > 0 ? Math.max(0, maxCtx - usedTokens) : 0;
+    const barDenom = Math.max(maxCtx, usedTokens, 1);
+    const pctDenom = maxCtx > 0 ? maxCtx : Math.max(usedTokens, 1);
+
+    const overheadParts = rawGroups
+      .filter((g) => g.isOverhead)
+      .sort((a, b) => Number(b.tokens || 0) - Number(a.tokens || 0));
+    const scaleFactor = instrBase > 0 && instrTok > 0 ? instrTok / instrBase : 1;
+    const instrDetailTip = overheadParts.length
+      ? overheadParts
+          .map((g) => `${ctxSubCategoryLabel(g, dict)} ${fmtTokens(Math.round(Number(g.tokens || 0) * scaleFactor))}`)
+          .join(' · ')
+      : '';
+
+    const setHoverCat = (catKey) => {
+      if (!ownerBox || !catKey) return;
+      ownerBox.dataset.hoverCat = catKey;
+      for (const node of ownerBox.querySelectorAll('.ctx-seg[data-cat], .ctx-simple-row[data-cat]')) {
+        node.classList.toggle('is-hovered', node.dataset.cat === catKey);
+      }
+    };
+    const clearHoverCat = () => {
+      if (!ownerBox) return;
+      delete ownerBox.dataset.hoverCat;
+      for (const node of ownerBox.querySelectorAll('.is-hovered')) {
+        node.classList.remove('is-hovered');
+      }
+    };
+
+    const segments = [
+      {
+        key: 'instructions',
+        label: dict.ctxInstructionsTools,
+        tokens: instrTok,
+        title: `${dict.ctxInstructionsTools}: ${instrTok.toLocaleString()} tok (${fmtPct(instrTok / pctDenom)})${instrDetailTip ? `\n${instrDetailTip}` : ''}`,
+      },
+      {
+        key: 'conversation',
+        label: dict.ctxConversation,
+        tokens: convTok,
+        title: `${dict.ctxConversation}: ${convTok.toLocaleString()} tok (${fmtPct(convTok / pctDenom)})`,
+      },
+    ].filter((s) => s.tokens > 0);
+
+    const listEl = el('div', { className: 'ctx-simple-list', onMouseLeave: clearHoverCat });
+
+    for (const seg of segments) {
+      const shareRatio = seg.tokens / pctDenom;
+      listEl.appendChild(
+        el(
+          'div',
+          {
+            className: 'ctx-simple-row',
+            'data-cat': seg.key,
+            title: seg.title,
+            onMouseEnter: () => setHoverCat(seg.key),
+          },
+          [
+            el('span', { className: 'ctx-simple-label' }, [
+              el('span', { className: 'ctx-dot', style: { background: ctxBucketColor(seg.key) }, 'aria-hidden': 'true' }),
+              el('span', { text: seg.label }),
+            ]),
+            el('span', { className: 'ctx-simple-pct', text: fmtSharePct(shareRatio) }),
+            el('span', { className: 'ctx-simple-tok', text: fmtTokens(seg.tokens) }),
+          ]
+        )
+      );
+    }
+
+    if (maxCtx > 0) {
+      const freeRatio = freeTok / maxCtx;
+      listEl.appendChild(
+        el(
+          'div',
+          {
+            className: 'ctx-simple-row is-free',
+            title: `${dict.ctxFree}: ${freeTok.toLocaleString()} tok (${fmtPct(freeRatio)})`,
+          },
+          [
+            el('span', { className: 'ctx-simple-label' }, [
+              el('span', { className: 'ctx-dot free', 'aria-hidden': 'true' }),
+              el('span', { text: dict.ctxFree }),
+            ]),
+            el('span', { className: 'ctx-simple-pct', text: fmtSharePct(freeRatio) }),
+            el('span', { className: 'ctx-simple-tok', text: fmtTokens(freeTok) }),
+          ]
+        )
+      );
+    }
+
+    return { listEl, denom: barDenom, segments, setHoverCat, clearHoverCat };
+  }
+
   function buildSessionTile(sess, fallbackGen, showModelTag, detectionSource) {
     const dict = t();
-    const box = el('li', { className: `ctx-box${sess?.isRunning ? ' live' : ''}` });
+    const box = el('li', {
+      className: `ctx-box${sess?.isRunning ? ' live' : ''}`,
+      ...(sess?.conversationId ? { 'data-conv': sess.conversationId } : {}),
+    });
 
     if (sess) {
       const statusText = sess.isRunning
@@ -1685,9 +1889,13 @@
         if (hasMax) usedSubParts.push(fmtPct(ratio));
         if (hasMax) usedSubParts.push(`${dict.ctxRemainLabel} ${fmtTokens(sess.remainingTokens)}`);
 
-        const exactTip = hasMax
+        const exactTipBase = hasMax
           ? `${Number(sess.usedTokens || 0).toLocaleString()} / ${Number(sess.maxContextTokens || 0).toLocaleString()} tokens`
           : `${Number(sess.usedTokens || 0).toLocaleString()} tokens`;
+        const exactTip =
+          sess.estimatedTokensUsed > 0 && sess.source === 'usage'
+            ? `${exactTipBase} (${dict.ctxEstLabel(fmtTokens(sess.estimatedTokensUsed))})`
+            : exactTipBase;
 
         box.appendChild(
           el('div', { className: 'ctx-numbers', title: exactTip }, [
@@ -1695,25 +1903,55 @@
             el('span', { className: 'ctx-used-sub', text: usedSubParts.join(' · ') }),
           ])
         );
-        box.appendChild(
-          el(
-            'div',
-            {
-              className: 'meter',
-              role: 'progressbar',
-              'aria-label': `${sess.title || sess.conversationId} ${dict.ctxLabelShort}`,
-              'aria-valuemin': '0',
-              'aria-valuemax': '100',
-              'aria-valuenow': String(hasMax ? Math.min(100, Math.round(ratio * 100)) : 0),
-            },
-            [
-              el('div', {
-                className: `meter-fill ${hasMax ? contextLevelClass(ratio) : ''}`,
-                style: { width: `${pctClamped}%` },
-              }),
-            ]
-          )
-        );
+        const breakdownUi = buildContextBreakdownBlock(sess, dict, box);
+        if (breakdownUi) {
+          const headlinePct = hasMax ? Math.min(100, Math.round(ratio * 100)) : 0;
+          box.appendChild(
+            el(
+              'div',
+              {
+                className: 'ctx-stacked-meter',
+                role: 'progressbar',
+                'aria-label': `${sess.title || sess.conversationId} ${dict.ctxLabelShort}`,
+                'aria-valuemin': '0',
+                'aria-valuemax': '100',
+                'aria-valuenow': String(headlinePct),
+                onMouseLeave: breakdownUi.clearHoverCat,
+              },
+              breakdownUi.segments.map((seg) => {
+                const segPct = (seg.tokens / breakdownUi.denom) * 100;
+                return el('div', {
+                  className: 'ctx-seg',
+                  'data-cat': seg.key,
+                  style: { width: `${segPct.toFixed(2)}%`, background: ctxBucketColor(seg.key) },
+                  title: seg.title,
+                  onMouseEnter: () => breakdownUi.setHoverCat(seg.key),
+                });
+              })
+            )
+          );
+          box.appendChild(breakdownUi.listEl);
+        } else {
+          box.appendChild(
+            el(
+              'div',
+              {
+                className: 'meter',
+                role: 'progressbar',
+                'aria-label': `${sess.title || sess.conversationId} ${dict.ctxLabelShort}`,
+                'aria-valuemin': '0',
+                'aria-valuemax': '100',
+                'aria-valuenow': String(hasMax ? Math.min(100, Math.round(ratio * 100)) : 0),
+              },
+              [
+                el('div', {
+                  className: `meter-fill ${hasMax ? contextLevelClass(ratio) : ''}`,
+                  style: { width: `${pctClamped}%` },
+                }),
+              ]
+            )
+          );
+        }
 
         const metaItems = [];
         if (sess.promptTokens > 0) {
@@ -1721,6 +1959,9 @@
         }
         if (sess.responseTokens > 0) {
           metaItems.push(el('span', { text: `${dict.outTok} ${fmtTokens(sess.responseTokens)}` }));
+        }
+        if (sess.thinkingTokens > 0) {
+          metaItems.push(el('span', { text: `${dict.ctxThinkTok} ${fmtTokens(sess.thinkingTokens)}` }));
         }
         const hasSessionCache =
           Number(sess.sessionInputTokens || 0) + Number(sess.sessionCacheReadTokens || 0) > 0;
@@ -1734,9 +1975,6 @@
               ? sess.cacheHitRate
               : calcCacheRate(sess.inputTokens, sess.cacheReadTokens);
           metaItems.push(el('span', { text: `${dict.cacheTok} ${fmtPct(sessionRate)}` }));
-        }
-        if (sess.estimatedTokensUsed > 0 && sess.source === 'usage') {
-          metaItems.push(el('span', { text: dict.ctxEstLabel(fmtTokens(sess.estimatedTokensUsed)) }));
         }
         const ts = sess.lastUserViewMs || sess.lastModifiedMs;
         if (ts) {
@@ -2083,6 +2321,13 @@
   function renderOverview(data) {
     const dict = t();
     const root = document.getElementById('overview-root');
+
+    // Preserve cross-highlight hover inside context summary across poll rebuilds.
+    const savedCtxHover = new Map();
+    for (const box of root.querySelectorAll('.ctx-box[data-conv][data-hover-cat]')) {
+      savedCtxHover.set(box.dataset.conv, box.dataset.hoverCat);
+    }
+
     root.textContent = '';
 
     const merged = data.merged;
@@ -2107,6 +2352,18 @@
     };
 
     root.appendChild(buildContextCard(data.sessionContext, data.device?.local?.latestGeneration));
+    if (savedCtxHover.size) {
+      for (const [convId, catKey] of savedCtxHover.entries()) {
+        const box = Array.from(root.querySelectorAll('.ctx-box[data-conv]')).find(
+          (n) => n.dataset.conv === convId
+        );
+        if (!box) continue;
+        box.dataset.hoverCat = catKey;
+        for (const node of box.querySelectorAll('.ctx-seg[data-cat], .ctx-simple-row[data-cat]')) {
+          node.classList.toggle('is-hovered', node.dataset.cat === catKey);
+        }
+      }
+    }
     root.appendChild(buildQuotaCard(data.quota, merged.models));
 
     // Totals KPI card
@@ -3242,7 +3499,10 @@
           : [];
     if (!list.length) return '';
     return list
-      .map((c) => `${c.conversationId}|${c.usedTokens || 0}|${c.maxContextTokens || 0}|${c.isRunning ? 1 : 0}`)
+      .map(
+        (c) =>
+          `${c.conversationId}|${c.usedTokens || 0}|${c.maxContextTokens || 0}|${c.contextBreakdown?.rawTotalTokens || c.contextBreakdown?.totalTokens || 0}|${c.isRunning ? 1 : 0}`
+      )
       .join(';');
   }
 
@@ -4070,10 +4330,25 @@
                   },
                 ]
               : [];
+        const hasBreakdownField = verSessions.some((c) => Object.prototype.hasOwnProperty.call(c, 'breakdownTokens'));
         const verCtxSig = verSessions
-          .map((c) => `${c.conversationId}|${c.usedTokens || 0}|${c.maxContextTokens || 0}|${c.isRunning ? 1 : 0}`)
+          .map((c) =>
+            hasBreakdownField
+              ? `${c.conversationId}|${c.usedTokens || 0}|${c.maxContextTokens || 0}|${c.breakdownTokens || 0}|${c.isRunning ? 1 : 0}`
+              : `${c.conversationId}|${c.usedTokens || 0}|${c.maxContextTokens || 0}|${c.isRunning ? 1 : 0}`
+          )
           .join(';');
-        const ctxChanged = Boolean(verCtxSig && verCtxSig !== state.lastContextSig);
+        const compareLastSig = hasBreakdownField
+          ? state.lastContextSig
+          : state.lastContextSig
+              .split(';')
+              .filter(Boolean)
+              .map((part) => {
+                const segs = part.split('|');
+                return segs.length === 5 ? `${segs[0]}|${segs[1]}|${segs[2]}|${segs[4]}` : part;
+              })
+              .join(';');
+        const ctxChanged = Boolean(verCtxSig && verCtxSig !== compareLastSig);
         hasActiveRunning = Boolean(ver?.runningCount > 0 || ver?.activeIsRunning);
         if (revChanged) {
           if (!state.inFlightLoad) {

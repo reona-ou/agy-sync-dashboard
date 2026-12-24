@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { readHostTheme } from '../../compat/host-theme.mjs';
 import { readJsonSafe, resolvePaths } from '../../compat/platform.mjs';
 import { loadSidecarSdk } from '../../compat/sdk.mjs';
+import { scaleContextBreakdown } from './collector.mjs';
 import { buildQuotaForecasts, mergeCalibrationMaps } from './forecast.mjs';
 import { QuotaClient } from './quota.mjs';
 import { SyncManager, applyCyclePeriodsToMerged, sanitizeSettingsForClient } from './sync.mjs';
@@ -451,7 +452,20 @@ export async function createDashboardService(options = {}) {
       if ((!ctx || ctx.maxContextTokens === 0) && typeof quotaClient?.fetchTrajectoryContext === 'function') {
         const rpcCtx = await quotaClient.fetchTrajectoryContext(convId).catch(() => null);
         if (rpcCtx && (rpcCtx.maxContextTokens > 0 || rpcCtx.usedTokens > 0)) {
-          ctx = rpcCtx;
+          ctx = ctx
+            ? {
+                ...rpcCtx,
+                contextBreakdown: rpcCtx.contextBreakdown || ctx.contextBreakdown || null,
+                latestGeneration: rpcCtx.latestGeneration || ctx.latestGeneration || null,
+                sessionInputTokens: Number(rpcCtx.sessionInputTokens || ctx.sessionInputTokens || 0),
+                sessionCacheReadTokens: Number(rpcCtx.sessionCacheReadTokens || ctx.sessionCacheReadTokens || 0),
+                sessionCacheHitRate:
+                  typeof rpcCtx.sessionCacheHitRate === 'number'
+                    ? rpcCtx.sessionCacheHitRate
+                    : ctx.sessionCacheHitRate,
+                sessionGenerations: Number(rpcCtx.sessionGenerations || ctx.sessionGenerations || 0),
+              }
+            : rpcCtx;
         }
       }
 
@@ -459,6 +473,11 @@ export async function createDashboardService(options = {}) {
       const usedTokens = Number(ctx?.usedTokens || 0);
       const remainingTokens = maxContextTokens > 0 ? Math.max(0, maxContextTokens - usedTokens) : 0;
       const usageRatio = maxContextTokens > 0 ? usedTokens / maxContextTokens : 0;
+      const rawBreakdown = ctx?.contextBreakdown || null;
+      const contextBreakdown =
+        usedTokens > 0 && rawBreakdown && Number(rawBreakdown.totalTokens || 0) !== usedTokens
+          ? scaleContextBreakdown(rawBreakdown, usedTokens)
+          : rawBreakdown;
 
       const inputTokens = Number(ctx?.inputTokens || 0);
       const cacheReadTokens = Number(ctx?.cacheReadTokens || 0);
@@ -494,7 +513,9 @@ export async function createDashboardService(options = {}) {
         cacheWriteTokens: Number(ctx?.cacheWriteTokens || 0),
         outputTokens: Number(ctx?.outputTokens || 0),
         responseTokens: Number(ctx?.responseTokens || 0),
+        thinkingTokens: Number(ctx?.thinkingTokens || 0),
         estimatedTokensUsed: Number(ctx?.estimatedTokensUsed || 0),
+        contextBreakdown,
         cacheHitRate,
         sessionInputTokens,
         sessionCacheReadTokens,
@@ -705,6 +726,7 @@ export async function createDashboardService(options = {}) {
       conversationId: c.conversationId,
       usedTokens: c.usedTokens || 0,
       maxContextTokens: c.maxContextTokens || 0,
+      breakdownTokens: c.contextBreakdown?.rawTotalTokens || c.contextBreakdown?.totalTokens || 0,
       isRunning: Boolean(c.isRunning),
     }));
     return {

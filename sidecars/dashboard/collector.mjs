@@ -260,27 +260,264 @@ export function resolveModelMeta(modelId, displayName, modelEnum) {
   return { modelId: 'unknown', displayName: 'Unknown' };
 }
 
+const CTX_CATEGORY_META = {
+  1: { key: 'system_prompt', label: 'System Prompt', isOverhead: true, order: 1 },
+  2: { key: 'tools', label: 'Tools', isOverhead: true, order: 2 },
+  3: { key: 'rules', label: 'Rules', isOverhead: true, order: 3 },
+  5: { key: 'skills', label: 'Skills', isOverhead: true, order: 4 },
+  6: { key: 'subagents', label: 'Subagents', isOverhead: true, order: 5 },
+  9: { key: 'plugins', label: 'Plugins', isOverhead: true, order: 6 },
+  4: { key: 'mcp_tools', label: 'Mcp Tools', isOverhead: true, order: 7 },
+  7: { key: 'messages', label: 'Chat Messages', isOverhead: false, order: 20 },
+};
+
+const MAX_BREAKDOWN_ITEMS = 16;
+const MAX_MESSAGE_TOP_ITEMS = 6;
+
+/**
+ * Decode `contextWindowMetadata.tokenBreakdown` (g1[9][10][3]).
+ * Only reads category names, step-type labels, and token counts (no raw message text).
+ * @returns {object | null}
+ */
+export function parseContextBreakdown(breakdownRaw) {
+  if (!breakdownRaw?.length) return null;
+  const bd = decodeProtobufFields(breakdownRaw);
+  const groupEntries = bd.get(1) || [];
+  if (!groupEntries.length) return null;
+
+  const groups = [];
+  const seenKeys = new Set();
+  let instructionsTokens = 0;
+  let conversationTokens = 0;
+
+  for (const entry of groupEntries) {
+    if (entry.wire !== 2 || !entry.value?.length) continue;
+    const gf = decodeProtobufFields(entry.value);
+    const rawLabel = getFirstString(gf, 1).trim();
+    const categoryId = getFirstVarint(gf, 2, 0);
+    const bucketFlag = getFirstVarint(gf, 3, -1);
+    let tokens = getFirstVarint(gf, 4, 0);
+
+    const meta = CTX_CATEGORY_META[categoryId];
+    const baseKey = meta?.key || slugifyDisplayName(rawLabel) || (categoryId > 0 ? `cat-${categoryId}` : 'other');
+    let key = baseKey;
+    if (seenKeys.has(key)) {
+      let suffix = 2;
+      while (seenKeys.has(`${baseKey}-${suffix}`)) suffix += 1;
+      key = `${baseKey}-${suffix}`;
+    }
+    seenKeys.add(key);
+    const label = rawLabel || meta?.label || (categoryId > 0 ? `Category ${categoryId}` : 'Other');
+    const isOverhead = bucketFlag >= 0 ? bucketFlag > 0 : Boolean(meta?.isOverhead);
+    const order = meta?.order ?? (isOverhead ? 10 : 25);
+
+    const rawItems = [];
+    for (const itemEntry of gf.get(5) || []) {
+      if (itemEntry.wire !== 2 || !itemEntry.value?.length) continue;
+      const cf = decodeProtobufFields(itemEntry.value);
+      const itemName = getFirstString(cf, 1).trim();
+      const itemTokens = getFirstVarint(cf, 3, 0);
+      if (itemTokens <= 0) continue;
+      rawItems.push({ name: itemName || 'item', tokens: itemTokens });
+    }
+
+    if (tokens <= 0) {
+      tokens = rawItems.reduce((sum, it) => sum + it.tokens, 0);
+    }
+    if (tokens <= 0 && !rawItems.length) continue;
+
+    let items = [];
+    let typeGroups = [];
+    let omittedCount = 0;
+    let omittedTokens = 0;
+
+    const isMessagesGroup =
+      categoryId === 7 || baseKey === 'messages' || baseKey === 'chat-messages';
+    if (isMessagesGroup && rawItems.length) {
+      const byType = new Map();
+      for (const it of rawItems) {
+        const cleanType = it.name.replace(/^\d+:\s*/, '').trim() || 'OTHER';
+        const prev = byType.get(cleanType);
+        if (prev) {
+          prev.tokens += it.tokens;
+          prev.count += 1;
+        } else {
+          byType.set(cleanType, { name: cleanType, tokens: it.tokens, count: 1 });
+        }
+      }
+      typeGroups = Array.from(byType.values()).sort((a, b) => b.tokens - a.tokens);
+      const sorted = [...rawItems].sort((a, b) => b.tokens - a.tokens);
+      items = sorted.slice(0, MAX_MESSAGE_TOP_ITEMS);
+      if (sorted.length > MAX_MESSAGE_TOP_ITEMS) {
+        const rest = sorted.slice(MAX_MESSAGE_TOP_ITEMS);
+        omittedCount = rest.length;
+        omittedTokens = rest.reduce((sum, it) => sum + it.tokens, 0);
+      }
+    } else if (rawItems.length) {
+      const sorted = [...rawItems].sort((a, b) => b.tokens - a.tokens);
+      items = sorted.slice(0, MAX_BREAKDOWN_ITEMS);
+      if (sorted.length > MAX_BREAKDOWN_ITEMS) {
+        const rest = sorted.slice(MAX_BREAKDOWN_ITEMS);
+        omittedCount = rest.length;
+        omittedTokens = rest.reduce((sum, it) => sum + it.tokens, 0);
+      }
+    }
+
+    if (isOverhead) instructionsTokens += tokens;
+    else conversationTokens += tokens;
+
+    groups.push({
+      key,
+      label,
+      categoryId,
+      isOverhead,
+      order,
+      tokens,
+      itemCount: rawItems.length,
+      items,
+      ...(typeGroups.length ? { typeGroups } : {}),
+      ...(omittedCount > 0 ? { omittedCount, omittedTokens } : {}),
+    });
+  }
+
+  if (!groups.length) return null;
+  groups.sort((a, b) => a.order - b.order || b.tokens - a.tokens);
+
+  const rawTotal = getFirstVarint(bd, 2, 0);
+  const summed = instructionsTokens + conversationTokens;
+  const totalTokens = rawTotal > 0 ? rawTotal : summed;
+
+  return {
+    totalTokens,
+    instructionsTokens,
+    conversationTokens,
+    groups: groups.map(({ order: _order, ...rest }) => rest),
+  };
+}
+
+function allocateScaledInts(values, targetTotal) {
+  const safeTarget = Math.max(0, Math.round(Number(targetTotal || 0)));
+  if (!values.length || safeTarget <= 0) return values.map(() => 0);
+  const sum = values.reduce((acc, v) => acc + Math.max(0, Number(v || 0)), 0);
+  if (sum <= 0) return values.map(() => 0);
+  const factor = safeTarget / sum;
+  const rows = values.map((v, idx) => {
+    const exact = Math.max(0, Number(v || 0)) * factor;
+    const floored = Math.floor(exact);
+    return { idx, floored, frac: exact - floored };
+  });
+  let remainder = safeTarget - rows.reduce((acc, r) => acc + r.floored, 0);
+  rows.sort((a, b) => b.frac - a.frac || a.idx - b.idx);
+  for (let i = 0; i < rows.length && remainder > 0; i += 1) {
+    rows[i].floored += 1;
+    remainder -= 1;
+  }
+  const out = new Array(values.length);
+  for (const r of rows) out[r.idx] = r.floored;
+  return out;
+}
+
+/**
+ * Proportionally normalize a local `tokenBreakdown` to match an API-measured total
+ * (mirroring Antigravity's native Context Window display).
+ */
+export function scaleContextBreakdown(breakdown, targetTotal) {
+  if (!breakdown?.groups?.length) return breakdown || null;
+  const safeTarget = Math.max(0, Math.round(Number(targetTotal || 0)));
+  if (safeTarget <= 0) return breakdown;
+  const existingRawTotal = Number(breakdown.rawTotalTokens || 0);
+  const rawTotal = existingRawTotal > 0 ? existingRawTotal : Number(breakdown.totalTokens || 0);
+  const groupSum = breakdown.groups.reduce((acc, g) => acc + Math.max(0, Number(g?.tokens || 0)), 0);
+  const baseTotal = groupSum > 0 ? groupSum : rawTotal;
+  if (baseTotal <= 0) return breakdown;
+
+  const rawGroupTokens = breakdown.groups.map((g) => Math.max(0, Number(g?.tokens || 0)));
+  const scaledGroupTokens = allocateScaledInts(rawGroupTokens, safeTarget);
+
+  let instructionsTokens = 0;
+  let conversationTokens = 0;
+
+  const groups = breakdown.groups.map((g, gi) => {
+    const rawGTok = rawGroupTokens[gi];
+    const scaledGTok = scaledGroupTokens[gi];
+    if (g.isOverhead) instructionsTokens += scaledGTok;
+    else conversationTokens += scaledGTok;
+
+    const rawItems = Array.isArray(g.items) ? g.items : [];
+    const hasOmitted = Number(g.omittedCount || 0) > 0 && Number(g.omittedTokens || 0) > 0;
+    let items = rawItems;
+    let omittedTokens = Number(g.omittedTokens || 0);
+    if (rawItems.length && rawGTok > 0) {
+      const partValues = rawItems.map((it) => Math.max(0, Number(it.tokens || 0)));
+      if (hasOmitted) partValues.push(omittedTokens);
+      const scaledParts = allocateScaledInts(partValues, scaledGTok);
+      items = rawItems.map((it, idx) => ({ ...it, tokens: scaledParts[idx] }));
+      if (hasOmitted) omittedTokens = scaledParts[scaledParts.length - 1];
+    }
+
+    let typeGroups = g.typeGroups;
+    if (Array.isArray(g.typeGroups) && g.typeGroups.length && rawGTok > 0) {
+      const scaledTypes = allocateScaledInts(
+        g.typeGroups.map((tg) => Math.max(0, Number(tg.tokens || 0))),
+        scaledGTok
+      );
+      typeGroups = g.typeGroups.map((tg, idx) => ({ ...tg, tokens: scaledTypes[idx] }));
+    }
+
+    return {
+      ...g,
+      tokens: scaledGTok,
+      items,
+      ...(Array.isArray(typeGroups) ? { typeGroups } : {}),
+      ...(Number(g.omittedCount || 0) > 0 ? { omittedTokens } : {}),
+    };
+  });
+
+  return {
+    ...breakdown,
+    totalTokens: safeTarget,
+    rawTotalTokens: rawTotal > 0 ? rawTotal : baseTotal,
+    instructionsTokens,
+    conversationTokens,
+    groups,
+  };
+}
+
 /**
  * Decode `chatStartMetadata.contextWindowMetadata` (g1[9][10]) for context usage & limit.
  */
-export function parseContextWindowMetadata(g1Fields) {
+export function parseContextWindowMetadata(g1Fields, options = {}) {
+  const includeBreakdown = Boolean(options?.includeBreakdown);
   const chatStartRaw = getFirstBytes(g1Fields, 9);
-  if (!chatStartRaw) return { estimatedTokensUsed: 0, maxContextTokens: 0 };
+  if (!chatStartRaw) {
+    return includeBreakdown
+      ? { estimatedTokensUsed: 0, maxContextTokens: 0, contextBreakdown: null }
+      : { estimatedTokensUsed: 0, maxContextTokens: 0 };
+  }
   const chatStart = decodeProtobufFields(chatStartRaw);
   const ctxWinRaw = getFirstBytes(chatStart, 10);
-  if (!ctxWinRaw) return { estimatedTokensUsed: 0, maxContextTokens: 0 };
+  if (!ctxWinRaw) {
+    return includeBreakdown
+      ? { estimatedTokensUsed: 0, maxContextTokens: 0, contextBreakdown: null }
+      : { estimatedTokensUsed: 0, maxContextTokens: 0 };
+  }
   const ctxWin = decodeProtobufFields(ctxWinRaw);
-  return {
+  const result = {
     estimatedTokensUsed: getFirstVarint(ctxWin, 1, 0),
     maxContextTokens: getFirstVarint(ctxWin, 4, 0),
   };
+  if (includeBreakdown) {
+    result.contextBreakdown = parseContextBreakdown(getFirstBytes(ctxWin, 3));
+  }
+  return result;
 }
 
 /**
  * Decode context-window state from a `gen_metadata.data` blob (works even if usage is not yet populated).
  * @returns {object | null}
  */
-export function parseGenContextSnapshot(blob) {
+export function parseGenContextSnapshot(blob, options = {}) {
+  const includeBreakdown = options?.includeBreakdown !== false;
   if (!blob?.length) return null;
   const top = decodeProtobufFields(blob);
   const g1Raw = getFirstBytes(top, 1);
@@ -294,7 +531,9 @@ export function parseGenContextSnapshot(blob) {
     getFirstString(g1, 21),
     modelEnum
   );
-  const { estimatedTokensUsed, maxContextTokens } = parseContextWindowMetadata(g1);
+  const { estimatedTokensUsed, maxContextTokens, contextBreakdown } = parseContextWindowMetadata(g1, {
+    includeBreakdown,
+  });
 
   const usageRaw = getFirstBytes(g1, 4);
   let inputTokens = 0;
@@ -336,6 +575,7 @@ export function parseGenContextSnapshot(blob) {
     nonThinkingOutput,
     estimatedTokensUsed,
     maxContextTokens,
+    contextBreakdown,
   };
 }
 
@@ -511,18 +751,25 @@ function buildContextFromRows(genRows, stepTimeMap, fallbackMs) {
   let latestParsed = null;
   let latestUsageParsed = null;
   let fallbackMaxContext = 0;
+  let latestBreakdown = null;
 
+  const MAX_BREAKDOWN_LOOKBACK = 8;
   for (let i = genRows.length - 1; i >= 0; i--) {
-    const ctx = parseGenContextSnapshot(genRows[i].data);
+    const checkBreakdown = !latestBreakdown && genRows.length - 1 - i < MAX_BREAKDOWN_LOOKBACK;
+    const ctx = parseGenContextSnapshot(genRows[i].data, { includeBreakdown: checkBreakdown });
     if (!ctx) continue;
     if (!latestParsed) latestParsed = ctx;
     if (!fallbackMaxContext && ctx.maxContextTokens > 0) {
       fallbackMaxContext = ctx.maxContextTokens;
     }
+    if (!latestBreakdown && ctx.contextBreakdown) {
+      latestBreakdown = ctx.contextBreakdown;
+    }
     if (!latestUsageParsed && ctx.promptTokens > 0) {
       latestUsageParsed = ctx;
     }
-    if (latestParsed && latestUsageParsed && fallbackMaxContext > 0) break;
+    const breakdownDone = Boolean(latestBreakdown) || genRows.length - 1 - i >= MAX_BREAKDOWN_LOOKBACK - 1;
+    if (latestParsed && latestUsageParsed && fallbackMaxContext > 0 && breakdownDone) break;
   }
 
   const chosen = latestParsed?.promptTokens > 0
@@ -545,6 +792,12 @@ function buildContextFromRows(genRows, stepTimeMap, fallbackMs) {
     source = 'estimate';
   }
 
+  const rawBreakdown = chosen.contextBreakdown || latestBreakdown || null;
+  const contextBreakdown =
+    usedTokens > 0 && rawBreakdown
+      ? scaleContextBreakdown(rawBreakdown, usedTokens)
+      : rawBreakdown;
+
   return {
     modelId: chosen.modelId,
     displayName: chosen.displayName,
@@ -556,7 +809,9 @@ function buildContextFromRows(genRows, stepTimeMap, fallbackMs) {
     cacheWriteTokens: chosen.cacheWriteTokens,
     outputTokens: chosen.outputTokens,
     responseTokens: chosen.nonThinkingOutput,
+    thinkingTokens: chosen.thinkingTokens,
     estimatedTokensUsed: chosen.estimatedTokensUsed,
+    contextBreakdown,
     cacheHitRate: computeCacheHitRate(chosen.inputTokens, chosen.cacheReadTokens),
     source,
     timestampMs,
@@ -766,6 +1021,27 @@ export class LocalUsageCollector {
     return `${Math.floor(st.mtimeMs)}:${st.size}|${walSig}`;
   }
 
+  isContextInfoCacheValid(contextInfo) {
+    if (!contextInfo) return true;
+    if (
+      !('latestGeneration' in contextInfo) ||
+      !('contextBreakdown' in contextInfo) ||
+      !('thinkingTokens' in contextInfo)
+    ) {
+      return false;
+    }
+    const bd = contextInfo.contextBreakdown;
+    const usedTokens = Number(contextInfo.usedTokens || 0);
+    if (bd && usedTokens > 0) {
+      if (typeof bd.rawTotalTokens !== 'number') return false;
+      if (Number(bd.totalTokens || 0) !== usedTokens) return false;
+      if (Number(bd.instructionsTokens || 0) + Number(bd.conversationTokens || 0) !== usedTokens) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   async getConversationContext(convId) {
     if (!convId || typeof convId !== 'string') return null;
     const cleanId = path.basename(convId.trim());
@@ -782,7 +1058,7 @@ export class LocalUsageCollector {
             cached &&
             cached.sig === sig &&
             'contextInfo' in cached.data &&
-            (!cached.data.contextInfo || 'latestGeneration' in cached.data.contextInfo)
+            this.isContextInfoCacheValid(cached.data.contextInfo)
           ) {
             const entry = {
               conversationId: cached.data.convId,
@@ -871,7 +1147,7 @@ export class LocalUsageCollector {
           cached.sig === sig &&
           cached.title === (summaryMeta?.title || cached.title) &&
           'contextInfo' in cached.data &&
-          (!cached.data.contextInfo || 'latestGeneration' in cached.data.contextInfo)
+          this.isContextInfoCacheValid(cached.data.contextInfo)
         ) {
           convResults.push(cached.data);
           continue;

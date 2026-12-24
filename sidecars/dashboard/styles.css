@@ -62,6 +62,11 @@
   --tone-bad: #C5221F;
   --tone-muted: #656D76;
 
+  /* ── Context Breakdown Category Palette (Restrained M3E Tones) ── */
+  --ctx-cat-tools: #1967D2;
+  --ctx-cat-messages: #2E7D5B;
+  --ctx-cat-other: #6E7781;
+
   /* ── Brand Gradient, Ambient Glow & Glass ── */
   --brand-grad: linear-gradient(135deg, #1967D2 0%, #1A73E8 100%);
   --bg-fx: radial-gradient(960px 520px at 8% -10%, rgba(25, 103, 210, .055), transparent 65%),
@@ -226,6 +231,10 @@
   --tone-bad: #F28B82;
   --tone-muted: #9AA0A6;
 
+  --ctx-cat-tools: #8AB4F8;
+  --ctx-cat-messages: #81C9A3;
+  --ctx-cat-other: #9AA0A6;
+
   --brand-grad: linear-gradient(135deg, #1967D2 0%, #1D4ED8 100%);
   --bg-fx: radial-gradient(960px 520px at 8% -10%, rgba(138, 180, 248, .06), transparent 65%),
            radial-gradient(760px 440px at 94% -4%, rgba(125, 211, 252, .04), transparent 60%);
@@ -290,6 +299,7 @@ html.theme-switching .subcard,
 html.theme-switching .kpi-box,
 html.theme-switching .quota-item,
 html.theme-switching .ctx-box,
+html.theme-switching .ctx-simple-row,
 html.theme-switching .entity-row,
 html.theme-switching .conv-row,
 html.theme-switching .filter-bar,
@@ -1331,6 +1341,103 @@ html.theme-switching .m3e-dialog {
 .ctx-badge.live {
   color: var(--tone-good);
   background: color-mix(in oklab, var(--tone-good) 14%, transparent);
+}
+
+.ctx-stacked-meter {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 7px;
+  width: 100%;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-surface-container-highest);
+  overflow: hidden;
+}
+
+.ctx-seg {
+  height: 100%;
+  min-width: 2px;
+  flex: 0 1 auto;
+  transition: width var(--spring-slow-spatial-duration) var(--spring-slow-spatial),
+              opacity var(--spring-fast-effects-duration) var(--easing-standard);
+}
+
+.ctx-box[data-hover-cat] .ctx-seg {
+  opacity: 0.34;
+}
+
+.ctx-box[data-hover-cat] .ctx-seg.is-hovered {
+  opacity: 1;
+}
+
+.ctx-box[data-hover-cat] .ctx-simple-row.is-hovered {
+  background: color-mix(in oklab, var(--md-sys-color-primary) var(--md-sys-state-hover), transparent);
+}
+
+.ctx-simple-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ctx-simple-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 48px 56px;
+  align-items: center;
+  column-gap: 8px;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  border-radius: var(--md-sys-shape-corner-sm);
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--md-sys-color-on-surface);
+  transition: background-color var(--spring-fast-effects-duration) var(--easing-standard);
+}
+
+.ctx-simple-row.is-free {
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.ctx-simple-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 540;
+}
+
+.ctx-simple-pct {
+  text-align: right;
+  font-size: 11px;
+  color: var(--md-sys-color-on-surface-variant);
+  white-space: nowrap;
+}
+
+.ctx-simple-tok {
+  text-align: right;
+  font-weight: 640;
+  white-space: nowrap;
+}
+
+.ctx-simple-row.is-free .ctx-simple-tok {
+  font-weight: 560;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.ctx-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.ctx-dot.free {
+  background: transparent;
+  border: 1.5px solid var(--md-sys-color-outline);
 }
 
 /* ----------------------------------------------------- 14-Day Trend Chart */
@@ -2660,6 +2767,13 @@ select.input.filter-select {
   }
 }
 
+@container (max-width: 280px) {
+  .ctx-simple-row {
+    grid-template-columns: minmax(0, 1fr) 42px 48px;
+    column-gap: 5px;
+  }
+}
+
 @container (max-width: 260px) {
   .conv-top {
     flex-wrap: wrap;
@@ -2867,6 +2981,10 @@ select.input.filter-select {
 
   .meter-fill {
     background: Highlight !important;
+  }
+
+  .ctx-stacked-meter {
+    border: 1px solid CanvasText;
   }
 
   select.input::picker-icon {

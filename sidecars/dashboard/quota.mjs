@@ -250,6 +250,7 @@ export function parseRpcGeneratorContext(response) {
       outputTokens,
       promptTokens,
       nonThinkingOutput,
+      thinkingTokens,
       estimatedTokensUsed,
       maxContextTokens,
     };
@@ -300,6 +301,7 @@ export function parseRpcGeneratorContext(response) {
     cacheWriteTokens: chosen.cacheWriteTokens,
     outputTokens: chosen.outputTokens,
     responseTokens: chosen.nonThinkingOutput,
+    thinkingTokens: chosen.thinkingTokens,
     estimatedTokensUsed: chosen.estimatedTokensUsed,
     cacheHitRate,
     source,

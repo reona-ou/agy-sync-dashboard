@@ -6,10 +6,12 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import {
   LocalUsageCollector,
+  parseContextBreakdown,
   parseGenContextSnapshot,
   parseGenMetadataBlob,
   parseStepMetadata,
   resolveModelMeta,
+  scaleContextBreakdown,
   toLocalDateKey,
 } from '../sidecars/dashboard/collector.mjs';
 import { MINUTE_MS } from '../sidecars/dashboard/forecast.mjs';
@@ -66,6 +68,7 @@ function makeGenBlob({
   streamingMs = 1250,
   estimatedTokensUsed = 0,
   maxContextTokens = 0,
+  contextBreakdownBuf = null,
   omitUsage = false,
 }) {
   const usage = Buffer.concat([
@@ -82,6 +85,7 @@ function makeGenBlob({
 
   const ctxParts = [];
   if (estimatedTokensUsed > 0) ctxParts.push(encodeFieldVarint(1, estimatedTokensUsed));
+  if (contextBreakdownBuf?.length) ctxParts.push(encodeFieldBytes(3, contextBreakdownBuf));
   if (maxContextTokens > 0) ctxParts.push(encodeFieldVarint(4, maxContextTokens));
   const chatStart = ctxParts.length ? encodeFieldBytes(10, Buffer.concat(ctxParts)) : null;
 
@@ -417,6 +421,347 @@ test('resolveModelMeta and LocalUsageCollector distinguish reasoning tiers (High
     assert.equal(slotVals.length, 1);
     assert.equal(slotVals[0]['gemini-4-hydrogen-high']?.totalTokens, 5300);
     assert.equal(slotVals[0]['gemini-4-hydrogen-xhigh']?.totalTokens, 10700);
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+function encodeBreakdownItem(name, tokens) {
+  return Buffer.concat([
+    encodeFieldString(1, name),
+    encodeFieldVarint(3, tokens),
+  ]);
+}
+
+function encodeBreakdownGroup({ name, categoryId, isOverhead, tokens, items = [] }) {
+  return Buffer.concat([
+    encodeFieldString(1, name),
+    encodeFieldVarint(2, categoryId),
+    encodeFieldVarint(3, isOverhead ? 1 : 0),
+    encodeFieldVarint(4, tokens),
+    ...items.map((it) => encodeFieldBytes(5, encodeBreakdownItem(it.name, it.tokens))),
+  ]);
+}
+
+test('parseContextBreakdown and LocalUsageCollector extract detailed category & item breakdowns locally', async () => {
+  const toolItems = Array.from({ length: 18 }, (_, i) => ({
+    name: `tool_${String(i + 1).padStart(2, '0')}`,
+    tokens: (20 - i) * 100,
+  }));
+  const toolTotal = toolItems.reduce((s, it) => s + it.tokens, 0);
+  const msgItems = [
+    { name: '0: USER_INPUT', tokens: 1200 },
+    { name: '1: PLANNER_RESPONSE', tokens: 800 },
+    { name: '2: GENERIC', tokens: 4500 },
+    { name: '3: GENERIC', tokens: 300 },
+    { name: '4: USER_INPUT', tokens: 600 },
+    { name: '5: GENERIC', tokens: 2100 },
+    { name: '6: PLANNER_RESPONSE', tokens: 950 },
+    { name: '7: SYSTEM_MESSAGE', tokens: 400 },
+  ];
+  const msgTotal = msgItems.reduce((s, it) => s + it.tokens, 0);
+  const grandTotal = 5000 + toolTotal + 3200 + 1800 + 900 + msgTotal;
+
+  const bdBuf = Buffer.concat([
+    encodeFieldBytes(
+      1,
+      encodeBreakdownGroup({
+        name: 'System Prompt',
+        categoryId: 1,
+        isOverhead: true,
+        tokens: 5000,
+        items: [
+          { name: 'identity', tokens: 1000 },
+          { name: 'guidelines', tokens: 4000 },
+        ],
+      })
+    ),
+    encodeFieldBytes(
+      1,
+      encodeBreakdownGroup({
+        name: 'Tools',
+        categoryId: 2,
+        isOverhead: true,
+        tokens: toolTotal,
+        items: toolItems,
+      })
+    ),
+    encodeFieldBytes(
+      1,
+      encodeBreakdownGroup({
+        name: 'Rules',
+        categoryId: 3,
+        isOverhead: true,
+        tokens: 3200,
+        items: [{ name: 'user_rules', tokens: 3200 }],
+      })
+    ),
+    encodeFieldBytes(
+      1,
+      encodeBreakdownGroup({
+        name: 'Skills',
+        categoryId: 5,
+        isOverhead: true,
+        tokens: 1800,
+        items: [{ name: 'skills', tokens: 1800 }],
+      })
+    ),
+    encodeFieldBytes(
+      1,
+      encodeBreakdownGroup({
+        name: 'Memories',
+        categoryId: 8,
+        isOverhead: true,
+        tokens: 900,
+        items: [{ name: 'repo_notes', tokens: 900 }],
+      })
+    ),
+    encodeFieldBytes(
+      1,
+      encodeBreakdownGroup({
+        name: 'Chat Messages',
+        categoryId: 7,
+        isOverhead: false,
+        tokens: msgTotal,
+        items: msgItems,
+      })
+    ),
+    encodeFieldVarint(2, grandTotal),
+  ]);
+
+  const parsed = parseContextBreakdown(bdBuf);
+  assert.ok(parsed);
+  assert.equal(parsed.totalTokens, grandTotal);
+  assert.equal(parsed.instructionsTokens, 5000 + toolTotal + 3200 + 1800 + 900);
+  assert.equal(parsed.conversationTokens, msgTotal);
+  assert.equal(parsed.groups.length, 6);
+  // Canonical ordering keeps System Prompt, Tools, Rules, Skills, unknown overhead, Chat Messages.
+  assert.deepEqual(
+    parsed.groups.map((g) => g.key),
+    ['system_prompt', 'tools', 'rules', 'skills', 'memories', 'messages']
+  );
+
+  const sysGroup = parsed.groups[0];
+  assert.equal(sysGroup.items[0].name, 'guidelines');
+
+  const toolGroup = parsed.groups[1];
+  assert.equal(toolGroup.itemCount, 18);
+  assert.equal(toolGroup.items.length, 16);
+  assert.equal(toolGroup.omittedCount, 2);
+  assert.equal(toolGroup.omittedTokens, 700);
+
+  const msgGroup = parsed.groups[5];
+  assert.equal(msgGroup.itemCount, 8);
+  assert.equal(msgGroup.items.length, 6);
+  assert.equal(msgGroup.omittedCount, 2);
+  assert.equal(msgGroup.items[0].name, '2: GENERIC');
+  assert.equal(msgGroup.typeGroups[0].name, 'GENERIC');
+  assert.equal(msgGroup.typeGroups[0].count, 3);
+  assert.equal(msgGroup.typeGroups[0].tokens, 6900);
+
+  // Verify fallback to earlier row breakdown + keeping breakdown out of synced recentConversations.
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-bd-'));
+  try {
+    const convDir = path.join(tmpRoot, 'conversations');
+    const summariesDb = path.join(tmpRoot, 'conversation_summaries.db');
+    await fs.mkdir(convDir, { recursive: true });
+    const ts = Date.now() - 5_000;
+
+    createConvDb(path.join(convDir, 'conv-bd.db'), 'Breakdown Session', [
+      {
+        timestampMs: ts,
+        modelId: 'gemini-4-hydrogen',
+        displayName: 'Gemini 4 Hydrogen (High)',
+        inputTokens: 4000,
+        cacheReadTokens: 30000,
+        outputTokens: 600,
+        thinkingTokens: 200,
+        responseTokens: 400,
+        estimatedTokensUsed: grandTotal,
+        maxContextTokens: 512000,
+        contextBreakdownBuf: bdBuf,
+        responseId: 'resp-bd-1',
+      },
+      {
+        timestampMs: ts + 2000,
+        modelId: 'gemini-4-hydrogen',
+        displayName: 'Gemini 4 Hydrogen (High)',
+        inputTokens: 4500,
+        cacheReadTokens: 32000,
+        outputTokens: 700,
+        thinkingTokens: 250,
+        responseTokens: 450,
+        estimatedTokensUsed: grandTotal + 1000,
+        maxContextTokens: 512000,
+        responseId: 'resp-bd-2',
+      },
+    ]);
+
+    const collector = new LocalUsageCollector({ conversationsDir: convDir, summariesDb });
+    const snap = await collector.collect();
+    const ctx = await collector.getConversationContext('conv-bd');
+    assert.ok(ctx?.contextInfo?.contextBreakdown);
+    assert.equal(ctx.contextInfo.contextBreakdown.totalTokens, ctx.contextInfo.usedTokens);
+    assert.equal(ctx.contextInfo.contextBreakdown.rawTotalTokens, grandTotal);
+    const scaledSum = ctx.contextInfo.contextBreakdown.groups.reduce((s, g) => s + g.tokens, 0);
+    assert.equal(scaledSum, ctx.contextInfo.usedTokens);
+    assert.equal(
+      ctx.contextInfo.contextBreakdown.instructionsTokens +
+        ctx.contextInfo.contextBreakdown.conversationTokens,
+      ctx.contextInfo.usedTokens
+    );
+    assert.equal(ctx.contextInfo.thinkingTokens, 250);
+    assert.equal('contextBreakdown' in snap.recentConversations[0], false);
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('parseContextBreakdown aggregates typeGroups for duplicate category 7 and label-only Chat Messages', () => {
+  const bdBuf = Buffer.concat([
+    encodeFieldBytes(
+      1,
+      encodeBreakdownGroup({
+        name: 'Chat Messages',
+        categoryId: 7,
+        isOverhead: false,
+        tokens: 1200,
+        items: [{ name: '0: USER_INPUT', tokens: 1200 }],
+      })
+    ),
+    encodeFieldBytes(
+      1,
+      encodeBreakdownGroup({
+        name: 'Chat Messages',
+        categoryId: 7,
+        isOverhead: false,
+        tokens: 900,
+        items: [
+          { name: '1: GENERIC', tokens: 400 },
+          { name: '2: GENERIC', tokens: 500 },
+        ],
+      })
+    ),
+    encodeFieldBytes(
+      1,
+      encodeBreakdownGroup({
+        name: 'Chat Messages',
+        categoryId: 0,
+        isOverhead: false,
+        tokens: 700,
+        items: [
+          { name: '3: PLANNER_RESPONSE', tokens: 300 },
+          { name: '4: PLANNER_RESPONSE', tokens: 400 },
+        ],
+      })
+    ),
+  ]);
+
+  const parsed = parseContextBreakdown(bdBuf);
+  assert.ok(parsed);
+  assert.equal(parsed.groups.length, 3);
+  const dupMsg = parsed.groups.find((g) => g.key === 'messages-2');
+  const labelOnly = parsed.groups.find((g) => g.key === 'chat-messages');
+  assert.ok(dupMsg?.typeGroups?.length);
+  assert.equal(dupMsg.typeGroups[0].name, 'GENERIC');
+  assert.equal(dupMsg.typeGroups[0].count, 2);
+  assert.ok(labelOnly?.typeGroups?.length);
+  assert.equal(labelOnly.typeGroups[0].name, 'PLANNER_RESPONSE');
+  assert.equal(labelOnly.typeGroups[0].count, 2);
+});
+
+test('LocalUsageCollector scales estimate-mode breakdown and invalidates stale unscaled cache entries', async () => {
+  const bdBuf = Buffer.concat([
+    encodeFieldBytes(
+      1,
+      encodeBreakdownGroup({
+        name: 'System Prompt',
+        categoryId: 1,
+        isOverhead: true,
+        tokens: 10000,
+        items: [{ name: 'identity', tokens: 10000 }],
+      })
+    ),
+    encodeFieldBytes(
+      1,
+      encodeBreakdownGroup({
+        name: 'Chat Messages',
+        categoryId: 7,
+        isOverhead: false,
+        tokens: 40000,
+        items: [{ name: '0: USER_INPUT', tokens: 40000 }],
+      })
+    ),
+    encodeFieldVarint(2, 50000),
+  ]);
+
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-bd-scale-'));
+  try {
+    const convDir = path.join(tmpRoot, 'conversations');
+    const summariesDb = path.join(tmpRoot, 'conversation_summaries.db');
+    await fs.mkdir(convDir, { recursive: true });
+    const dbPath = path.join(convDir, 'conv-est-bd.db');
+    const ts = Date.now() - 5_000;
+
+    createConvDb(dbPath, 'Estimate Breakdown', [
+      {
+        timestampMs: ts,
+        modelId: 'gemini-4-hydrogen',
+        displayName: 'Gemini 4 Hydrogen (High)',
+        omitUsage: true,
+        estimatedTokensUsed: 50000,
+        maxContextTokens: 512000,
+        contextBreakdownBuf: bdBuf,
+      },
+      {
+        timestampMs: ts + 1000,
+        modelId: 'gemini-4-hydrogen',
+        displayName: 'Gemini 4 Hydrogen (High)',
+        omitUsage: true,
+        estimatedTokensUsed: 62500,
+        maxContextTokens: 512000,
+      },
+    ]);
+
+    const collector = new LocalUsageCollector({ conversationsDir: convDir, summariesDb });
+    const ctx = await collector.getConversationContext('conv-est-bd');
+    assert.equal(ctx.contextInfo.source, 'estimate');
+    assert.equal(ctx.contextInfo.usedTokens, 62500);
+    assert.equal(ctx.contextInfo.contextBreakdown.totalTokens, 62500);
+    assert.equal(ctx.contextInfo.contextBreakdown.rawTotalTokens, 50000);
+    assert.equal(
+      ctx.contextInfo.contextBreakdown.instructionsTokens +
+        ctx.contextInfo.contextBreakdown.conversationTokens,
+      62500
+    );
+
+    // Re-scaling an already scaled breakdown must preserve the original rawTotalTokens.
+    const rescaled = scaleContextBreakdown(ctx.contextInfo.contextBreakdown, 75000);
+    assert.equal(rescaled.totalTokens, 75000);
+    assert.equal(rescaled.rawTotalTokens, 50000);
+    assert.equal(rescaled.instructionsTokens + rescaled.conversationTokens, 75000);
+
+    // Inject a stale unscaled cache entry with matching file signature and verify re-scan.
+    const cached = collector.fileCache.get(dbPath);
+    assert.ok(cached);
+    cached.data.contextInfo.contextBreakdown = parseContextBreakdown(bdBuf);
+    const refreshed = await collector.getConversationContext('conv-est-bd');
+    assert.equal(refreshed.contextInfo.contextBreakdown.totalTokens, 62500);
+    assert.equal(refreshed.contextInfo.contextBreakdown.rawTotalTokens, 50000);
+
+    // Inject a corrupted bucket sum in cache and verify cache invalidation.
+    const cached2 = collector.fileCache.get(dbPath);
+    cached2.data.contextInfo.contextBreakdown = {
+      ...cached2.data.contextInfo.contextBreakdown,
+      instructionsTokens: 1,
+      conversationTokens: 1,
+    };
+    const refreshed2 = await collector.getConversationContext('conv-est-bd');
+    assert.equal(
+      refreshed2.contextInfo.contextBreakdown.instructionsTokens +
+        refreshed2.contextInfo.contextBreakdown.conversationTokens,
+      62500
+    );
   } finally {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
