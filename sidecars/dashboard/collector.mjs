@@ -1172,7 +1172,8 @@ export class LocalUsageCollector {
       }
     }
 
-    const priceBookVersion = Number(this.priceBook?.state?.fetchedAt || 0);
+    this.priceBook?.reloadIfChanged?.();
+    const priceBookVersion = `${Number(this.priceBook?.state?.fetchedAt || 0)}:${this.priceBook?.state?.snapshots?.length || 0}`;
     const nowMs = Date.now();
     if (
       !anyChanged &&

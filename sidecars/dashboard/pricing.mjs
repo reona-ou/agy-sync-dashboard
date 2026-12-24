@@ -137,11 +137,15 @@ export function extractOpenRouterTiers(raw) {
   return tiers;
 }
 
-/** LiteLLM price list (first-party anthropic / gemini / gpt-oss). */
-export function extractPricing(raw) {
+/**
+ * Shared LiteLLM extractor so models[id] and tiers[id] always come from the same provider entry.
+ * Skips batch variants and prefers first-party (anthropic / gemini) rows over third-party resellers.
+ */
+function extractLiteLlmCatalog(raw) {
   const models = {};
+  const tiers = {};
   const isFirstParty = Object.create(null);
-  if (!raw || typeof raw !== 'object') return models;
+  if (!raw || typeof raw !== 'object') return { models, tiers };
   for (const [key, v] of Object.entries(raw)) {
     if (!v || typeof v !== 'object') continue;
     if (/batch/i.test(key)) continue;
@@ -150,26 +154,13 @@ export function extractPricing(raw) {
     const inp = toM(v.input_cost_per_token);
     const out = toM(v.output_cost_per_token);
     if (!(inp > 0) || !(out > 0)) continue;
-    const entry = [inp, toM(v.cache_read_input_token_cost) || inp, toM(v.cache_creation_input_token_cost) || inp, out];
     const firstParty = v.litellm_provider === 'anthropic' || v.litellm_provider === 'gemini';
-    if (!models[id] || (firstParty && !isFirstParty[id])) {
-      models[id] = entry;
-      if (firstParty) isFirstParty[id] = true;
-    }
-  }
-  return models;
-}
+    if (models[id] && !(firstParty && !isFirstParty[id])) continue;
 
-/** LiteLLM `*_above_<N>k_tokens` fields: prompts above N*1000 tokens are billed at the higher rate. */
-export function extractPricingTiers(raw) {
-  const tiers = {};
-  if (!raw || typeof raw !== 'object') return tiers;
-  const models = extractPricing(raw);
-  for (const [key, v] of Object.entries(raw)) {
-    if (!v || typeof v !== 'object') continue;
-    const id = normalizeKey(key);
-    const base = models[id];
-    if (!base) continue;
+    const base = [inp, toM(v.cache_read_input_token_cost) || inp, toM(v.cache_creation_input_token_cost) || inp, out];
+    models[id] = base;
+    if (firstParty) isFirstParty[id] = true;
+
     const thresholds = new Set();
     for (const field of Object.keys(v)) {
       const m = /_above_(\d+)k_tokens$/.exec(field);
@@ -178,23 +169,32 @@ export function extractPricingTiers(raw) {
     const list = [];
     for (const k of [...thresholds].sort((a, b) => a - b)) {
       const f = (name) => toM(v[`${name}_above_${k}k_tokens`]);
-      const inp = f('input_cost_per_token') || base[0];
-      const ratio = inp / base[0];
+      const tInp = f('input_cost_per_token') || base[0];
+      const ratio = tInp / base[0];
       list.push({
         min: k * 1000 + 1,
         price: [
-          inp,
+          tInp,
           f('cache_read_input_token_cost') || Number((base[1] * ratio).toPrecision(6)),
           f('cache_creation_input_token_cost') || Number((base[2] * ratio).toPrecision(6)),
           f('output_cost_per_token') || Number((base[3] * ratio).toPrecision(6)),
         ],
       });
     }
-    if (list.length && (!tiers[id] || v.litellm_provider === 'anthropic' || v.litellm_provider === 'gemini')) {
-      tiers[id] = list;
-    }
+    if (list.length) tiers[id] = list;
+    else delete tiers[id];
   }
-  return tiers;
+  return { models, tiers };
+}
+
+/** LiteLLM price list (first-party anthropic / gemini / gpt-oss). */
+export function extractPricing(raw) {
+  return extractLiteLlmCatalog(raw).models;
+}
+
+/** LiteLLM `*_above_<N>k_tokens` fields: prompts above N*1000 tokens are billed at the higher rate. */
+export function extractPricingTiers(raw) {
+  return extractLiteLlmCatalog(raw).tiers;
 }
 
 const GOOGLE_SKIP_RE = /(tts|image|live|transcribe|embedding|robotics|decision|nano-banana|native-audio)/i;
@@ -216,10 +216,24 @@ function parseGooglePriceCell(cellText, nowMs) {
     .map((l) => l.trim())
     .filter((l) => l && /\$\d/.test(l) && !/storage price|per hour/i.test(l));
 
-  let base = null;
-  const tiersByK = new Map();
-  let datedMatch = null;
-  let datedFallback = null;
+  const createSlot = () => ({ base: null, datedMatch: null, datedFallback: null });
+  const record = (slot, val, dateInfo) => {
+    if (dateInfo.kind === 'none') {
+      if (slot.base === null) slot.base = val;
+      return;
+    }
+    if (slot.datedFallback === null) slot.datedFallback = val;
+    if (dateInfo.kind === 'through') {
+      if (dateInfo.ms !== null && nowMs <= dateInfo.ms && slot.datedMatch === null) slot.datedMatch = val;
+    } else if (dateInfo.ms !== null && nowMs >= dateInfo.ms) {
+      slot.datedMatch = val;
+    }
+  };
+  const resolve = (slot) =>
+    (slot.base !== null ? slot.base : slot.datedMatch !== null ? slot.datedMatch : slot.datedFallback) || 0;
+
+  const baseSlot = createSlot();
+  const tierSlots = new Map();
 
   for (const line of lines) {
     // Skip audio-only or video-only secondary rates when a text/default rate exists.
@@ -229,36 +243,30 @@ function parseGooglePriceCell(cellText, nowMs) {
     const val = Number(dollar[1]);
     if (!(val > 0)) continue;
 
+    const throughMatch = /through\s+([A-Za-z]+\s+\d{1,2},\s*\d{4})/i.exec(line);
+    const startingMatch = /starting\s+([A-Za-z]+\s+\d{1,2},\s*\d{4})/i.exec(line);
+    const dateInfo = throughMatch
+      ? { kind: 'through', ms: parseGoogleDateMs(throughMatch[1], true) }
+      : startingMatch
+        ? { kind: 'starting', ms: parseGoogleDateMs(startingMatch[1], false) }
+        : { kind: 'none', ms: null };
+
     const gtMatch = /prompts?\s*>\s*(\d+)k/i.exec(line);
     if (gtMatch) {
-      tiersByK.set(Number(gtMatch[1]), val);
+      const k = Number(gtMatch[1]);
+      if (!tierSlots.has(k)) tierSlots.set(k, createSlot());
+      record(tierSlots.get(k), val, dateInfo);
       continue;
     }
-    if (/prompts?\s*<=\s*\d+k/i.test(line)) {
-      if (base === null) base = val;
-      continue;
-    }
-
-    const throughMatch = /through\s+([A-Za-z]+\s+\d{1,2},\s*\d{4})/i.exec(line);
-    if (throughMatch) {
-      const endMs = parseGoogleDateMs(throughMatch[1], true);
-      if (datedFallback === null) datedFallback = val;
-      if (endMs !== null && nowMs <= endMs && datedMatch === null) datedMatch = val;
-      continue;
-    }
-    const startingMatch = /starting\s+([A-Za-z]+\s+\d{1,2},\s*\d{4})/i.exec(line);
-    if (startingMatch) {
-      const startMs = parseGoogleDateMs(startingMatch[1], false);
-      if (datedFallback === null) datedFallback = val;
-      if (startMs !== null && nowMs >= startMs) datedMatch = val;
-      continue;
-    }
-
-    if (base === null) base = val;
+    record(baseSlot, val, dateInfo);
   }
 
-  if (base === null) base = datedMatch !== null ? datedMatch : datedFallback;
-  return { base: base || 0, tiersByK };
+  const tiersByK = new Map();
+  for (const [k, slot] of tierSlots.entries()) {
+    const resolved = resolve(slot);
+    if (resolved > 0) tiersByK.set(k, resolved);
+  }
+  return { base: resolve(baseSlot), tiersByK };
 }
 
 /**
@@ -366,10 +374,10 @@ export async function fetchPriceTable(fetchImpl = fetch, nowMs = Date.now()) {
     if (Array.isArray(body?.data)) {
       hasCatalog = applyOpenRouterCatalog(body, mergedModels, mergedTiers, sources);
     } else {
-      const models = extractPricing(body);
-      if (Object.keys(models).length) {
-        Object.assign(mergedModels, models);
-        Object.assign(mergedTiers, extractPricingTiers(body));
+      const catalog = extractLiteLlmCatalog(body);
+      if (Object.keys(catalog.models).length) {
+        Object.assign(mergedModels, catalog.models);
+        Object.assign(mergedTiers, catalog.tiers);
         sources.push(PRICING_SOURCE_URL);
         hasCatalog = true;
       } else {
@@ -436,20 +444,38 @@ export class PriceBook {
     this.state = { version: HISTORY_VERSION, fetchedAt: 0, lastAttemptAt: 0, source: '', lastError: '', snapshots: [] };
     this.memo = new Map();
     this.inFlight = null;
+    this.fileMtimeMs = 0;
     this.load();
   }
 
   load() {
     if (!this.file) return;
     try {
+      const stat = fs.statSync(this.file);
       const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       if (parsed && parsed.version === HISTORY_VERSION && Array.isArray(parsed.snapshots)) {
         this.state = { ...this.state, ...parsed };
         this.memo.clear();
+        this.fileMtimeMs = stat.mtimeMs;
       }
     } catch {
       // missing or corrupt: start empty, the next refresh rebuilds it
     }
+  }
+
+  /** Reload from disk if another process (hook/CLI) updated the history file. */
+  reloadIfChanged() {
+    if (!this.file) return false;
+    try {
+      const stat = fs.statSync(this.file);
+      if (stat.mtimeMs !== this.fileMtimeMs) {
+        this.load();
+        return true;
+      }
+    } catch {
+      // file missing or unreadable
+    }
+    return false;
   }
 
   save() {
@@ -459,6 +485,7 @@ export class PriceBook {
       const tmp = `${this.file}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(this.state));
       fs.renameSync(tmp, this.file);
+      this.fileMtimeMs = fs.statSync(this.file).mtimeMs;
     } catch {
       // read-only data dir: keep the in-memory state for this process
     }

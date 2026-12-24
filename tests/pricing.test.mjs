@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { addCostToBucket, computeGenerationCost, pickPrice } from '../sidecars/dashboard/cost.mjs';
-import { buildQuotaForecasts } from '../sidecars/dashboard/forecast.mjs';
+import { SLOT_MS, buildQuotaForecasts } from '../sidecars/dashboard/forecast.mjs';
 import {
   BUILTIN_PRICING,
   GOOGLE_PRICING_URL,
@@ -420,4 +420,197 @@ test('fetchPriceTable merges Google official Gemini prices over LiteLLM and alig
   assert.deepEqual(offline.priceFor('gemini-4-neon-s-low', 0)?.base, BUILTIN_PRICING['gemini-4-neon']);
   assert.deepEqual(offline.priceFor('claude-4-5-sonnet', 0)?.base, BUILTIN_PRICING['claude-sonnet-4-5']);
   assert.equal(offline.priceFor('totally-unknown-model', 0), null);
+});
+
+test('extractPricingTiers skips batch keys and keeps tiers aligned with selected first-party entry', () => {
+  const sample = {
+    'vertex/gemini-2.5-pro': {
+      litellm_provider: 'vertex_ai',
+      input_cost_per_token: 9e-6,
+      output_cost_per_token: 9e-5,
+      input_cost_per_token_above_200k_tokens: 18e-6,
+      output_cost_per_token_above_200k_tokens: 18e-5,
+    },
+    'gemini/gemini-2.5-pro': {
+      litellm_provider: 'gemini',
+      input_cost_per_token: 1.25e-6,
+      output_cost_per_token: 1e-5,
+      input_cost_per_token_above_200k_tokens: 2.5e-6,
+      output_cost_per_token_above_200k_tokens: 1.5e-5,
+    },
+    'gemini/gemini-2.5-pro-batch': {
+      litellm_provider: 'gemini',
+      input_cost_per_token: 0.625e-6,
+      output_cost_per_token: 5e-6,
+      input_cost_per_token_above_200k_tokens: 1.25e-6,
+      output_cost_per_token_above_200k_tokens: 7.5e-6,
+    },
+    'gemini-2.5-pro': {
+      litellm_provider: 'gemini',
+      input_cost_per_token: 5e-6,
+      output_cost_per_token: 20e-6,
+      input_cost_per_token_above_200k_tokens: 10e-6,
+      output_cost_per_token_above_200k_tokens: 40e-6,
+    },
+  };
+  const models = extractPricing(sample);
+  const tiers = extractPricingTiers(sample);
+  // First first-party entry wins for both models and tiers; later duplicate and vertex/batch are ignored.
+  assert.deepEqual(models['gemini-2-5-pro'], [1.25, 1.25, 1.25, 10]);
+  assert.deepEqual(tiers['gemini-2-5-pro'], [{ min: 200001, price: [2.5, 2.5, 2.5, 15] }]);
+  assert.equal(tiers['gemini-2-5-pro-batch'], undefined);
+});
+
+test('extractGooglePricing respects dates on prompts > 200k tiers', () => {
+  const md = `
+## Gemini 4 Promo  {% id="gemini-4-promo" %}
+{% tabs %}
+  {% tab title="Standard" %}
+  {% table %}
+  * Feature
+  * Free Tier
+  * Paid Tier, per 1M tokens in USD
+  ---
+  * Input price
+  * Not available
+  * $2.00, prompts <= 200k tokens through December 31, 2026.
+  $3.00, prompts <= 200k tokens starting January 1, 2027.
+  $4.00, prompts > 200k tokens through December 31, 2026.
+  $6.00, prompts > 200k tokens starting January 1, 2027.
+  ---
+  * Output price (including thinking tokens)
+  * Not available
+  * $10.00, prompts <= 200k tokens
+  $15.00, prompts > 200k tokens through December 31, 2026.
+  $22.50, prompts > 200k tokens starting January 1, 2027.
+  ---
+  * Context caching price
+  * Not available
+  * $0.20, prompts <= 200k tokens
+  $0.40, prompts > 200k tokens through December 31, 2026.
+  $0.60, prompts > 200k tokens starting January 1, 2027.
+  {% /table %}
+  {% /tab %}
+{% /tabs %}
+`;
+  const in2026 = extractGooglePricing(md, Date.parse('2026-12-24T00:00:00Z'));
+  assert.deepEqual(in2026.models['gemini-4-promo'], [2, 0.2, 2, 10]);
+  assert.deepEqual(in2026.tiers['gemini-4-promo'], [{ min: 200001, price: [4, 0.4, 4, 15] }]);
+
+  const in2027 = extractGooglePricing(md, Date.parse('2027-01-02T00:00:00Z'));
+  assert.deepEqual(in2027.models['gemini-4-promo'], [3, 0.2, 3, 10]);
+  assert.deepEqual(in2027.tiers['gemini-4-promo'], [{ min: 200001, price: [6, 0.6, 6, 22.5] }]);
+});
+
+test('PriceBook.reloadIfChanged picks up updates written by another process', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-pricing-reload-'));
+  const file = path.join(tmpDir, 'pricing-history.json');
+  try {
+    const t1 = 1_700_000_000_000;
+    const writer = new PriceBook({
+      file,
+      now: () => t1,
+      fetchImpl: async () => ({ ok: true, json: async () => openRouterV1 }),
+    });
+    const reader = new PriceBook({ file, now: () => t1, enabled: false });
+    assert.equal(reader.meta().snapshotCount, 0);
+
+    await writer.refresh();
+    assert.equal(reader.reloadIfChanged(), true);
+    assert.equal(reader.meta().snapshotCount, 1);
+    assert.equal(
+      reader.costFor({ modelId: 'claude-opus-4.5', timestampMs: t1, inputTokens: 1_000_000, outputTokens: 0 }),
+      5
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('mergeDeviceSnapshots preserves costUsd/costTokens on bySlot-only snapshots', () => {
+  const now = Date.now();
+  const slotKey = String(Math.floor((now - 60_000) / SLOT_MS));
+  const peer = sanitizePeerSnapshot({
+    schemaVersion: 1,
+    deviceId: 'dev-slot-only',
+    deviceName: 'SlotPeer',
+    updatedAt: now,
+    local: {
+      collectedAt: now,
+      totals: { inputTokens: 100_000, outputTokens: 50_000, totalTokens: 150_000, generations: 2, costUsd: 1.75, costTokens: 150_000 },
+      byModel: {
+        'claude-opus-4.5': {
+          displayName: 'Claude Opus 4.5',
+          inputTokens: 100_000,
+          outputTokens: 50_000,
+          totalTokens: 150_000,
+          generations: 2,
+          costUsd: 1.75,
+          costTokens: 150_000,
+        },
+      },
+      bySlot: {
+        [slotKey]: {
+          claude_gpt: {
+            totalTokens: 150_000,
+            nonCacheTokens: 150_000,
+            inputTokens: 100_000,
+            cacheReadTokens: 0,
+            generations: 2,
+            costUsd: 1.75,
+            costTokens: 150_000,
+          },
+        },
+      },
+    },
+  });
+
+  const merged = mergeDeviceSnapshots([peer], 'other-dev', now);
+  assert.ok(Math.abs(merged.devices[0].periods['5h'].costUsd - 1.75) < 1e-6);
+  assert.equal(merged.devices[0].periods['5h'].costTokens, 150_000);
+  assert.ok(Math.abs(merged.devices[0].periods['7d'].costUsd - 1.75) < 1e-6);
+  assert.equal(merged.devices[0].periods['7d'].costTokens, 150_000);
+});
+
+test('app.js fallback MODEL_PRICING and REASONING_SUFFIX_RE match expected rules', () => {
+  const src = fs.readFileSync(path.resolve('sidecars/dashboard/app.js'), 'utf8');
+  const tableMatch = /const MODEL_PRICING = \[([\s\S]*?)\n  \];/.exec(src);
+  assert.ok(tableMatch, 'MODEL_PRICING table found');
+  const table = new Function(`return [${tableMatch[1]}];`)();
+  const pick = (id, displayName = '') => {
+    const key = `${id} ${displayName}`.toLowerCase();
+    for (const [re, price] of table) if (re.test(key)) return price;
+    return null;
+  };
+  assert.deepEqual(pick('claude-sonnet-4-5'), [3, 0.3, 3.75, 15]);
+  assert.deepEqual(pick('claude-sonnet-4.5', 'Claude Sonnet 4.5'), [3, 0.3, 3.75, 15]);
+  assert.deepEqual(pick('claude-4-5-sonnet'), [3, 0.3, 3.75, 15]);
+  assert.deepEqual(pick('claude-sonnet-5', 'Claude Sonnet 5'), [2, 0.2, 2.5, 10]);
+  assert.deepEqual(pick('claude-sonnet-5-20260601'), [2, 0.2, 2.5, 10]);
+  assert.deepEqual(pick('claude-sonnet-5-5', 'Claude Sonnet 5.5'), [2, 0.1, 2.5, 10]);
+  assert.deepEqual(pick('claude-sonnet-3.5'), [3, 0.3, 3.75, 15]);
+
+  const reMatch = /const REASONING_SUFFIX_RE = (\/.*\/);/.exec(src);
+  assert.ok(reMatch, 'REASONING_SUFFIX_RE found');
+  const suffixRe = new Function(`return ${reMatch[1]};`)();
+  assert.equal('gemini-4-neon-s-low'.replace(suffixRe, ''), 'gemini-4-neon');
+  assert.equal('gemini-4-hydrogen-tiered-high'.replace(suffixRe, ''), 'gemini-4-hydrogen');
+  assert.equal('gemini-3-8-flash-n-high'.replace(suffixRe, ''), 'gemini-3-8-flash');
+
+  // Ensure deviceBucketCost does not double-count recorded costUsd on mixed devices.
+  const devCostMatch = /(function deviceBucketCost\([\s\S]*?\n  \})/.exec(src);
+  assert.ok(devCostMatch, 'deviceBucketCost found');
+  const deviceBucketCost = new Function(
+    'estimateCost',
+    `${devCostMatch[1]}; return deviceBucketCost;`
+  )((models) => ({ usd: models.reduce((s, m) => s + Number(m.expectedUsd || 0), 0), unpriced: 0, unpricedNames: [] }));
+  const dev = {
+    models: {
+      a: { expectedUsd: 10 },
+      b: { expectedUsd: 1 },
+    },
+  };
+  const partialBucket = { totalTokens: 2000, costTokens: 1000, costUsd: 10 };
+  assert.equal(deviceBucketCost(dev, partialBucket, 'all'), 11);
+  assert.equal(deviceBucketCost(dev, { totalTokens: 2000, costTokens: 2000, costUsd: 11 }, 'all'), 11);
 });

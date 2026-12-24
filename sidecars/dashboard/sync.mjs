@@ -240,7 +240,7 @@ function computeDevicePeriodData(loc, nowMs, todayKey, todayStartMs, cycleWindow
     today: todayStartMs,
   };
 
-  if (loc.bySlotModel && typeof loc.bySlotModel === 'object') {
+  if (loc.bySlotModel && typeof loc.bySlotModel === 'object' && Object.keys(loc.bySlotModel).length > 0) {
     const modelRangeCache = new Map();
     const getModel7dRange = (modelId) => {
       if (!modelRangeCache.has(modelId)) {
@@ -304,6 +304,8 @@ function computeDevicePeriodData(loc, nowMs, todayKey, todayStartMs, cycleWindow
         thinkingTokens: 0,
         totalTokens: tot,
         generations: Number(sb?.generations || 0),
+        costUsd: Number(sb?.costUsd || 0),
+        costTokens: Number(sb?.costTokens || 0),
       };
     };
 

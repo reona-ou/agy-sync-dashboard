@@ -1253,8 +1253,12 @@
     [/claude.*(fable|mythos)/, [10, 1, 12.5, 50]],
     [/opus.*5[.-]5/, [4, 0.2, 5, 20]],
     [/opus/, [5, 0.5, 6.25, 25]],
+    [/sonnet.*4[.-][56]/, [3, 0.3, 3.75, 15]],
+    [/claude[-.\s]4[.-][56][-.\s]sonnet/, [3, 0.3, 3.75, 15]],
     [/sonnet.*5[.-]5/, [2, 0.1, 2.5, 10]],
-    [/sonnet.*5\b/, [2, 0.2, 2.5, 10]],
+    [/claude[-.\s]5[.-]5[-.\s]sonnet/, [2, 0.1, 2.5, 10]],
+    [/sonnet[-.\s]5(?=$|[-.\s](?!\d{1,2}(?:$|[-.\s])))/, [2, 0.2, 2.5, 10]],
+    [/claude[-.\s]5[-.\s]sonnet(?=$|[-.\s])/, [2, 0.2, 2.5, 10]],
     [/sonnet/, [3, 0.3, 3.75, 15]],
     [/haiku.*5[.-]5/, [0.1, 0.01, 0.125, 0.5]],
     [/haiku/, [1, 0.1, 1.25, 5]],
@@ -1262,7 +1266,7 @@
   ];
 
   const VARIANT_SUFFIX_RE = /^-(\d{6,8}|latest|preview[a-z0-9-]*)$/;
-  const REASONING_SUFFIX_RE = /-(n-|tiered-)?(extra-high|very-high|xhigh|minimal|low|medium|med|high|min|max|thinking|tiered)$/;
+  const REASONING_SUFFIX_RE = /-(n-|s-|tiered-)?(extra-high|very-high|xhigh|minimal|low|medium|med|high|min|max|thinking|tiered)$/;
   const CLAUDE_REORDER_RE = /^claude-(\d+(?:-\d+)?)-(opus|sonnet|haiku|fable|mythos)(.*)$/;
   const MODEL_PRICE_ALIASES = {
     'gemini-3-pro': ['gemini-3-pro-preview', 'gemini-3-1-pro-preview'],
@@ -1358,16 +1362,37 @@
     const unpricedNames = [];
     for (const m of models || []) {
       const b = getPeriodBucket(m, periodKey, m);
-      if (!Number(b?.totalTokens || 0)) continue;
+      const totalTok = Number(b?.totalTokens || 0);
+      if (!totalTok) continue;
+      const costTok = Number(b.costTokens || 0);
+      const fullyPriced = costTok > 0 && costTok >= totalTok;
       const c = bucketCost(m, b);
-      if (!(c > 0) && !(Number(b.costTokens || 0) > 0)) {
+      if (!(c > 0) && !(costTok > 0)) {
         unpriced += 1;
         unpricedNames.push(m.displayName || m.modelId);
       } else {
         usd += c;
+        if (!fullyPriced && !modelPrice(m)) {
+          unpriced += 1;
+          unpricedNames.push(m.displayName || m.modelId);
+        }
       }
     }
     return { usd, unpriced, unpricedNames };
+  }
+
+  function deviceBucketCost(dev, pBucket, periodKey) {
+    if (!pBucket) return 0;
+    const total = Number(pBucket.totalTokens || 0);
+    const costTokens = Number(pBucket.costTokens || 0);
+    const recorded = Number(pBucket.costUsd || 0);
+    if (costTokens > 0 && (total <= 0 || costTokens >= total)) return recorded;
+    const devModels = Object.values(dev?.models || {});
+    if (devModels.length > 0) {
+      const est = estimateCost(devModels, periodKey).usd;
+      return est > 0 ? est : recorded;
+    }
+    return recorded;
   }
 
   function fmtUsd(v) {
@@ -2801,7 +2826,7 @@
           }
           const devUsd = selectedModel
             ? bucketCost(devEntity, pBucket)
-            : resolveBucketCost(pBucket, () => estimateCost(Object.values(dev.models || {}), activePeriod).usd);
+            : deviceBucketCost(dev, pBucket, activePeriod);
           if (devUsd > 0) {
             subItems.push(el('span', { text: `≈ ${fmtUsd(devUsd)}`, title: dict.costLabel }));
           }
