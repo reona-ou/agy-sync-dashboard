@@ -89,12 +89,12 @@ function sanitizeFamilyBucketMap(raw, maxKeys) {
   return out;
 }
 
-function sanitizeNestedBucketMap(raw) {
+function sanitizeNestedBucketMap(raw, maxOuterKeys = MAX_TIME_KEYS) {
   if (!isPlainObject(raw)) return {};
   const out = Object.create(null);
   let count = 0;
   for (const [slot, modelsRaw] of Object.entries(raw)) {
-    if (count >= MAX_TIME_KEYS) break;
+    if (count >= maxOuterKeys) break;
     if (!safeKey(slot) || slot.length > 32 || !isPlainObject(modelsRaw)) continue;
     const inner = Object.create(null);
     let innerCount = 0;
@@ -151,11 +151,32 @@ function sanitizeCalibration(raw) {
         }
       }
     }
-    if (capacityTokens <= 0 && cycles.length === 0) continue;
+    let lastObs = null;
+    if (isPlainObject(entry.lastObs)) {
+      const resetMs = safeInt(entry.lastObs.resetMs, 8.64e15);
+      const atMs = safeInt(entry.lastObs.atMs, 8.64e15);
+      const rawRem = Number(entry.lastObs.remFrac);
+      if (resetMs > 0 && atMs > 0 && Number.isFinite(rawRem) && rawRem >= 0 && rawRem <= 1) {
+        lastObs = { resetMs, remFrac: Number(rawRem.toFixed(4)), atMs };
+      }
+    }
+    let refillAnchor = null;
+    if (isPlainObject(entry.refillAnchor)) {
+      const forResetMs = safeInt(entry.refillAnchor.forResetMs, 8.64e15);
+      const atMs = safeInt(entry.refillAnchor.atMs, 8.64e15);
+      const detectedAtMs = safeInt(entry.refillAnchor.detectedAtMs || entry.refillAnchor.atMs, 8.64e15);
+      const rawRem = Number(entry.refillAnchor.remFrac);
+      if (forResetMs > 0 && atMs > 0 && detectedAtMs > 0 && Number.isFinite(rawRem) && rawRem > 0 && rawRem <= 1) {
+        refillAnchor = { forResetMs, atMs, remFrac: Number(rawRem.toFixed(4)), detectedAtMs };
+      }
+    }
+    if (capacityTokens <= 0 && cycles.length === 0 && !lastObs && !refillAnchor) continue;
     out[key] = {
       ...(capacityTokens > 0 ? { capacityTokens } : {}),
       ...(updatedAt > 0 ? { updatedAt } : {}),
       ...(cycles.length > 0 ? { cycles } : {}),
+      ...(lastObs ? { lastObs } : {}),
+      ...(refillAnchor ? { refillAnchor } : {}),
     };
     count += 1;
   }
@@ -267,6 +288,7 @@ export function sanitizePeerSnapshot(raw, options = {}) {
       },
       latestGeneration: sanitizeLatestGeneration(local.latestGeneration),
       byDate: sanitizeBucketMap(local.byDate, MAX_DATE_KEYS),
+      byDateModel: sanitizeNestedBucketMap(local.byDateModel, MAX_DATE_KEYS),
       byModel: sanitizeByModel(local.byModel),
       bySlot: sanitizeFamilyBucketMap(local.bySlot, MAX_TIME_KEYS),
       byMinute: sanitizeFamilyBucketMap(local.byMinute, MAX_TIME_KEYS),

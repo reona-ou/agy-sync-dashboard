@@ -7,6 +7,11 @@ export const WINDOW_7D_MS = 7 * 24 * 60 * 60 * 1000;
 const CYCLE_JITTER_TOL_MS = 10 * 60_000;
 const FLOATING_IDLE_TOL_MS = 5 * 60_000;
 const MAX_STORED_CYCLES = 12;
+const REFILL_JUMP_MIN = 0.03;
+const OFFLINE_FULL_REFILL_RATIO = 0.05;
+const SAME_REFILL_WINDOW_MS = 30 * 60_000;
+const CAPACITY_SPIKE_RATIO = 2.5;
+const CAPACITY_SPIKE_MAX_FRAC = 0.15;
 
 /**
  * Map a model ID or display name onto Antigravity quota pool families.
@@ -118,6 +123,64 @@ export function normalizeStoredCycles(rawCycles) {
   return deduped;
 }
 
+function normalizeLastObs(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const resetMs = Number(raw.resetMs);
+  const remFrac = Number(raw.remFrac);
+  const atMs = Number(raw.atMs);
+  if (!Number.isFinite(resetMs) || resetMs <= 0) return null;
+  if (!Number.isFinite(remFrac) || remFrac < 0 || remFrac > 1) return null;
+  if (!Number.isFinite(atMs) || atMs <= 0) return null;
+  return {
+    resetMs: Math.round(resetMs),
+    remFrac: Number(remFrac.toFixed(4)),
+    atMs: Math.round(atMs),
+  };
+}
+
+function normalizeRefillAnchor(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const forResetMs = Number(raw.forResetMs);
+  const atMs = Number(raw.atMs);
+  const remFrac = Number(raw.remFrac);
+  const detectedAtMs = Number(raw.detectedAtMs || raw.atMs);
+  if (!Number.isFinite(forResetMs) || forResetMs <= 0) return null;
+  if (!Number.isFinite(atMs) || atMs <= 0) return null;
+  if (!Number.isFinite(remFrac) || remFrac <= 0 || remFrac > 1) return null;
+  if (!Number.isFinite(detectedAtMs) || detectedAtMs <= 0) return null;
+  return {
+    forResetMs: Math.round(forResetMs),
+    atMs: Math.round(atMs),
+    remFrac: Number(remFrac.toFixed(4)),
+    detectedAtMs: Math.round(detectedAtMs),
+  };
+}
+
+function mergeLastObs(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  if (Math.abs(a.resetMs - b.resetMs) > CYCLE_JITTER_TOL_MS) {
+    return b.resetMs > a.resetMs ? b : a;
+  }
+  if (b.atMs !== a.atMs) return b.atMs > a.atMs ? b : a;
+  return b.remFrac < a.remFrac ? b : a;
+}
+
+function mergeRefillAnchors(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  if (Math.abs(a.forResetMs - b.forResetMs) > CYCLE_JITTER_TOL_MS) {
+    return b.forResetMs > a.forResetMs ? b : a;
+  }
+  // Two peers detecting the same refill event within 30 min at ~same fraction: keep the earlier catch.
+  if (Math.abs(a.atMs - b.atMs) <= SAME_REFILL_WINDOW_MS && Math.abs(a.remFrac - b.remFrac) <= 0.02) {
+    return b.atMs < a.atMs ? b : a;
+  }
+  // Distinct refill events in the same resetTime cycle: keep the newer refill.
+  if (b.atMs !== a.atMs) return b.atMs > a.atMs ? b : a;
+  return b.detectedAtMs >= a.detectedAtMs ? b : a;
+}
+
 /**
  * Merge multiple calibration maps (local + peer devices) commutatively.
  */
@@ -140,6 +203,24 @@ export function mergeCalibrationMaps(...maps) {
       if (Array.isArray(entry.cycles) && entry.cycles.length > 0) {
         dst.cycles = normalizeStoredCycles([...dst.cycles, ...entry.cycles]).slice(-MAX_STORED_CYCLES);
       }
+      const obs = normalizeLastObs(entry.lastObs);
+      if (obs) {
+        dst.lastObs = mergeLastObs(dst.lastObs || null, obs);
+      }
+      const anchor = normalizeRefillAnchor(entry.refillAnchor);
+      if (anchor) {
+        dst.refillAnchor = mergeRefillAnchors(dst.refillAnchor || null, anchor);
+      }
+    }
+  }
+  // Drop stale refillAnchor if a newer cycle observation has already moved past forResetMs.
+  for (const dst of Object.values(merged)) {
+    if (
+      dst.refillAnchor &&
+      dst.lastObs &&
+      dst.lastObs.resetMs > dst.refillAnchor.forResetMs + CYCLE_JITTER_TOL_MS
+    ) {
+      delete dst.refillAnchor;
     }
   }
   return merged;
@@ -209,7 +290,81 @@ export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbe
       }
 
       const cycleEndMs = rawCycleEndMs;
-      const cycleStartMs = isFloatingIdle ? nowMs : rawCycleStartMs;
+      const calEntry = calibration?.[calKey];
+      let nextCalEntry = calEntry && typeof calEntry === 'object' ? { ...calEntry } : {};
+      let calDirty = false;
+
+      // Resolve any existing mid-cycle refill anchor bound to this resetTime.
+      const storedAnchor = normalizeRefillAnchor(calEntry?.refillAnchor);
+      let activeAnchor = null;
+      if (storedAnchor && hasReset) {
+        if (Math.abs(storedAnchor.forResetMs - resetMs) <= CYCLE_JITTER_TOL_MS) {
+          if (storedAnchor.atMs > rawCycleStartMs && storedAnchor.atMs <= nowMs + 60_000) {
+            activeAnchor = storedAnchor;
+          }
+        } else {
+          // Next cycle arrived; expire old cycle's refill anchor cleanly.
+          delete nextCalEntry.refillAnchor;
+          calDirty = true;
+        }
+      }
+
+      // Detect mid-cycle quota refill (remainingFraction jumps up while resetTime stays unchanged).
+      const prevObs = normalizeLastObs(calEntry?.lastObs);
+      const sameResetAsPrevObs =
+        Boolean(prevObs) && hasReset && Math.abs(resetMs - prevObs.resetMs) <= CYCLE_JITTER_TOL_MS;
+      const onlineRefillDetected =
+        !isFloatingIdle &&
+        hasReset &&
+        remFrac !== null &&
+        sameResetAsPrevObs &&
+        (remFrac - prevObs.remFrac >= REFILL_JUMP_MIN || (remFrac === 1 && prevObs.remFrac < 0.99));
+
+      const prevCapForDetect = Number(calEntry?.capacityTokens || 0);
+      const offlineFullRefillDetected =
+        !isFloatingIdle &&
+        !activeAnchor &&
+        !onlineRefillDetected &&
+        hasReset &&
+        remFrac === 1 &&
+        prevCapForDetect > 0 &&
+        rawCurrUsed.totalTokens >= Math.round(prevCapForDetect * OFFLINE_FULL_REFILL_RATIO);
+
+      if (onlineRefillDetected || offlineFullRefillDetected) {
+        activeAnchor = {
+          forResetMs: Math.round(resetMs),
+          atMs: Math.round(nowMs),
+          remFrac: Number(remFrac.toFixed(4)),
+          detectedAtMs: Math.round(nowMs),
+        };
+        nextCalEntry.refillAnchor = activeAnchor;
+        nextCalEntry.lastObs = {
+          resetMs: Math.round(resetMs),
+          remFrac: Number(remFrac.toFixed(4)),
+          atMs: Math.round(nowMs),
+        };
+        calDirty = true;
+      } else if (!isFloatingIdle && hasReset && remFrac !== null) {
+        // Persist monotonic observation watermark once usage starts (avoid writes during floating idle).
+        const obsResetChanged = Boolean(prevObs) && !sameResetAsPrevObs;
+        const obsDroppedEnough = !sameResetAsPrevObs || prevObs.remFrac - remFrac >= 0.01;
+        if ((remFrac < 1 && obsDroppedEnough) || (obsResetChanged && remFrac < 1)) {
+          nextCalEntry.lastObs = {
+            resetMs: Math.round(resetMs),
+            remFrac: Number(remFrac.toFixed(4)),
+            atMs: Math.round(nowMs),
+          };
+          calDirty = true;
+        } else if (obsResetChanged && remFrac === 1) {
+          delete nextCalEntry.lastObs;
+          calDirty = true;
+        }
+      }
+
+      const effectiveStartMs = activeAnchor
+        ? Math.max(rawCycleStartMs, Math.min(nowMs, activeAnchor.atMs))
+        : rawCycleStartMs;
+      const cycleStartMs = isFloatingIdle ? nowMs : effectiveStartMs;
       const elapsedMs = isFloatingIdle
         ? 0
         : hasReset
@@ -218,11 +373,13 @@ export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbe
       const timeLeftMs = hasReset ? Math.max(0, resetMs - nowMs) : null;
       const currUsed = isFloatingIdle
         ? { totalTokens: 0, nonCacheTokens: 0, inputTokens: 0, cacheReadTokens: 0, generations: 0, costUsd: 0, costTokens: 0 }
-        : rawCurrUsed;
+        : activeAnchor
+          ? sumWindowFromTimeline(timeline, family, effectiveStartMs, rawCurrEndMs)
+          : rawCurrUsed;
 
-      const calEntry = calibration?.[calKey];
-      let nextCalEntry = calEntry && typeof calEntry === 'object' ? { ...calEntry } : {};
-      let calDirty = false;
+      const anchorRemFrac = activeAnchor ? activeAnchor.remFrac : 1;
+      const effectiveUsedFrac =
+        remFrac !== null ? Math.max(0, anchorRemFrac - remFrac) : usedFrac;
 
       const prevStartMs = cycleStartMs - durationMs;
       const prevEndMs = cycleStartMs;
@@ -236,25 +393,39 @@ export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbe
       if (remFrac === 0) {
         estimatedRemainingTokens = 0;
         runwayRemainingTokens = 0;
-        if (currUsed.totalTokens > 0) {
-          estimatedCapacityTokens = currUsed.totalTokens;
-          nextCalEntry.capacityTokens = currUsed.totalTokens;
+        if (currUsed.totalTokens > 0 && anchorRemFrac > 0) {
+          const fullCap = Math.round(currUsed.totalTokens / anchorRemFrac);
+          estimatedCapacityTokens = fullCap;
+          nextCalEntry.capacityTokens = fullCap;
           nextCalEntry.updatedAt = nowMs;
           calDirty = true;
         } else if (calEntry?.capacityTokens > 0) {
           estimatedCapacityTokens = calEntry.capacityTokens;
         }
         capacitySource = 'depleted';
-      } else if (usedFrac !== null && usedFrac >= 0.01 && currUsed.totalTokens > 0) {
-        const rawCapacity = Math.round(currUsed.totalTokens / usedFrac);
-        estimatedCapacityTokens = rawCapacity;
-        estimatedRemainingTokens = Math.round(rawCapacity * remFrac);
-        runwayRemainingTokens = estimatedRemainingTokens;
-        capacitySource = usedFrac >= 0.03 ? 'live' : 'live-low-sample';
-        if (usedFrac >= 0.02) {
-          nextCalEntry.capacityTokens = rawCapacity;
-          nextCalEntry.updatedAt = nowMs;
-          calDirty = true;
+      } else if (effectiveUsedFrac !== null && effectiveUsedFrac >= 0.01 && currUsed.totalTokens > 0) {
+        const rawCapacity = Math.round(currUsed.totalTokens / effectiveUsedFrac);
+        const prevCap = Number(calEntry?.capacityTokens || 0);
+        const isAnomalousSpike =
+          prevCap > 0 &&
+          effectiveUsedFrac < CAPACITY_SPIKE_MAX_FRAC &&
+          rawCapacity > prevCap * CAPACITY_SPIKE_RATIO;
+
+        if (isAnomalousSpike) {
+          // Guard against uncaptured offline refill inflating capacity by orders of magnitude.
+          estimatedCapacityTokens = prevCap;
+          runwayRemainingTokens = Math.round(prevCap * remFrac);
+          capacitySource = 'calibrated-guarded';
+        } else {
+          estimatedCapacityTokens = rawCapacity;
+          estimatedRemainingTokens = Math.round(rawCapacity * remFrac);
+          runwayRemainingTokens = estimatedRemainingTokens;
+          capacitySource = effectiveUsedFrac >= 0.03 ? 'live' : 'live-low-sample';
+          if (effectiveUsedFrac >= 0.02) {
+            nextCalEntry.capacityTokens = rawCapacity;
+            nextCalEntry.updatedAt = nowMs;
+            calDirty = true;
+          }
         }
       } else if (calEntry?.capacityTokens > 0) {
         // Historical calibration informs runway estimation only, never estimatedRemainingTokens.
@@ -262,7 +433,7 @@ export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbe
         if (remFrac !== null) {
           const baseRem = Math.round(estimatedCapacityTokens * remFrac);
           runwayRemainingTokens =
-            remFrac === 1 ? Math.max(0, baseRem - currUsed.totalTokens) : baseRem;
+            remFrac >= anchorRemFrac - 1e-6 ? Math.max(0, baseRem - currUsed.totalTokens) : baseRem;
         }
         capacitySource = 'calibrated';
       }
@@ -320,6 +491,10 @@ export function buildQuotaForecasts({ quota, merged, calibration = {}, idleProbe
           cycleStartMs,
           cycleEndMs,
           cycleActive: !isFloatingIdle,
+          midCycleRefill: Boolean(activeAnchor),
+          refillAtMs: activeAnchor ? activeAnchor.atMs : null,
+          refillFromFraction: activeAnchor ? activeAnchor.remFrac : null,
+          fullCycleUsedTokens: activeAnchor ? rawCurrUsed.totalTokens : currTokens,
           prevCycleStartMs: prevStartMs,
           prevCycleEndMs: prevEndMs,
           prevCycleSource: 'adjacent',

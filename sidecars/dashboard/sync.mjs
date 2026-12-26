@@ -432,6 +432,7 @@ function enrichPeerSnapshotCosts(snap, priceBook, nowMs) {
   let addedModelUsd = 0;
   let addedModelTokens = 0;
   const enrichedByModel = Object.create(null);
+  const modelRate = Object.create(null);
   const famCost = Object.create(null);
   const famTok = Object.create(null);
   let totalModelUsd = 0;
@@ -459,6 +460,7 @@ function enrichPeerSnapshotCosts(snap, priceBook, nowMs) {
     const finalTok = Number(bucket?.costTokens || 0);
     const finalUsd = Number(bucket?.costUsd || 0);
     if (finalTok > 0) {
+      modelRate[modelId] = finalUsd / finalTok;
       const fam = classifyModelFamily(modelId, bucket?.displayName);
       famCost[fam] = (famCost[fam] || 0) + finalUsd;
       famTok[fam] = (famTok[fam] || 0) + finalTok;
@@ -528,10 +530,31 @@ function enrichPeerSnapshotCosts(snap, priceBook, nowMs) {
     if (byDateChanged) enrichedByDate = outDate;
   }
 
+  let byDateModelChanged = false;
+  let enrichedByDateModel = loc.byDateModel;
+  if (loc.byDateModel && typeof loc.byDateModel === 'object') {
+    const outDateModel = Object.create(null);
+    for (const [dk, mMap] of Object.entries(loc.byDateModel)) {
+      let rowOut = null;
+      for (const [mId, mb] of Object.entries(mMap || {})) {
+        const tok = Number(mb?.totalTokens || 0);
+        const cTok = Number(mb?.costTokens || 0);
+        const rate = modelRate[mId] || overallRate;
+        if (tok > 0 && cTok === 0 && rate > 0) {
+          if (!rowOut) rowOut = { ...mMap };
+          rowOut[mId] = { ...mb, costUsd: tok * rate, costTokens: tok };
+          byDateModelChanged = true;
+        }
+      }
+      outDateModel[dk] = rowOut || mMap;
+    }
+    if (byDateModelChanged) enrichedByDateModel = outDateModel;
+  }
+
   const minRes = fillTimelineCosts(loc.byMinute);
   const slotRes = fillTimelineCosts(loc.bySlot);
 
-  if (!modelChanged && !totalsChanged && !byDateChanged && !minRes.changed && !slotRes.changed) {
+  if (!modelChanged && !totalsChanged && !byDateChanged && !byDateModelChanged && !minRes.changed && !slotRes.changed) {
     return snap;
   }
 
@@ -542,6 +565,7 @@ function enrichPeerSnapshotCosts(snap, priceBook, nowMs) {
       totals: enrichedTotals,
       byModel: modelChanged ? enrichedByModel : loc.byModel,
       byDate: enrichedByDate,
+      byDateModel: enrichedByDateModel,
       byMinute: minRes.data,
       bySlot: slotRes.data,
     },
@@ -743,6 +767,28 @@ export function mergeDeviceSnapshots(snapshots, currentDeviceId, nowMs = Date.no
           };
         }
       }
+      const devByDate = Object.create(null);
+      for (const [dk, db] of Object.entries(snap.local.byDate || {})) {
+        devByDate[dk] = db;
+      }
+      const devByDateModel = Object.create(null);
+      if (snap.local.byDateModel && typeof snap.local.byDateModel === 'object' && Object.keys(snap.local.byDateModel).length > 0) {
+        for (const [dk, mMap] of Object.entries(snap.local.byDateModel)) {
+          if (!mMap || typeof mMap !== 'object') continue;
+          devByDateModel[dk] = { ...mMap };
+        }
+      } else if (snap.local.bySlotModel && typeof snap.local.bySlotModel === 'object') {
+        for (const [slotKey, mMap] of Object.entries(snap.local.bySlotModel)) {
+          const slotIdx = Number(slotKey);
+          if (!Number.isFinite(slotIdx) || !mMap || typeof mMap !== 'object') continue;
+          const dk = toLocalDateKey(slotIdx * SLOT_MS);
+          if (!devByDateModel[dk]) devByDateModel[dk] = Object.create(null);
+          for (const [mId, mb] of Object.entries(mMap)) {
+            if (!devByDateModel[dk][mId]) devByDateModel[dk][mId] = emptyBucket();
+            addBucket(devByDateModel[dk][mId], mb);
+          }
+        }
+      }
       return {
         deviceId: snap.deviceId,
         deviceName: snap.deviceName || snap.hostname || snap.deviceId,
@@ -756,6 +802,8 @@ export function mergeDeviceSnapshots(snapshots, currentDeviceId, nowMs = Date.no
         todayTokens: devToday,
         periods: finalizedPeriods,
         models: devModels,
+        byDate: devByDate,
+        byDateModel: devByDateModel,
         latestGeneration: snap.local.latestGeneration || null,
         shareRatio: totalMergedTokens > 0 ? Number((devTotal / totalMergedTokens).toFixed(4)) : 0,
       };

@@ -390,8 +390,8 @@ html.theme-switching .m3e-dialog {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 72px;
 }
 
 .brand-dot {
@@ -477,12 +477,11 @@ html.theme-switching .m3e-dialog {
 /* ── Status Pill & Badges ── */
 .status-pill,
 .tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  display: inline-block;
+  vertical-align: middle;
   font-size: 11.5px;
   font-weight: 650;
-  line-height: 1.2;
+  line-height: 1.25;
   padding: 4px 11px;
   border-radius: var(--md-sys-shape-corner-full);
   background: var(--md-sys-color-surface-container-high);
@@ -490,12 +489,17 @@ html.theme-switching .m3e-dialog {
   border: 1px solid transparent;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  max-width: min(190px, 54%);
+  max-width: min(200px, 100%);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   transition: background-color var(--spring-fast-effects-duration) var(--easing-standard),
               color var(--spring-fast-effects-duration) var(--easing-standard);
+}
+
+.status-pill {
+  flex: 0 1 auto;
+  max-width: min(220px, 100%);
 }
 
 .status-pill.ok {
@@ -1167,6 +1171,7 @@ html.theme-switching .m3e-dialog {
 .forecast-metrics {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 4px 12px;
   color: var(--md-sys-color-on-surface);
 }
@@ -1174,6 +1179,18 @@ html.theme-switching .m3e-dialog {
 .forecast-metrics > span {
   font-weight: 620;
   font-size: 12px;
+}
+
+.forecast-metrics > span.forecast-refill-badge {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 680;
+  line-height: 1.25;
+  padding: 2px 7px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  white-space: nowrap;
 }
 
 .forecast-foot {
@@ -1729,6 +1746,509 @@ html.theme-switching .m3e-dialog {
 .period-meta-desc {
   font-weight: 650;
   color: var(--md-sys-color-on-surface);
+}
+
+/* ── Devices Flight-Style Date Range Trigger & Popover ── */
+
+.range-trigger-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  min-width: 0;
+}
+
+.range-trigger-btn {
+  position: relative;
+  appearance: none;
+  anchor-name: --device-range-trigger;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-block-size: 38px;
+  padding: 6px 12px;
+  border: 1px solid var(--md-sys-color-outline-subtle);
+  border-radius: var(--md-sys-shape-corner-md);
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--spring-fast-effects-duration) var(--easing-standard),
+              border-color var(--spring-fast-effects-duration) var(--easing-standard),
+              color var(--spring-fast-effects-duration) var(--easing-standard),
+              border-radius var(--spring-fast-spatial-duration) var(--spring-fast-spatial),
+              transform var(--spring-fast-spatial-duration) var(--spring-fast-spatial);
+}
+
+.range-trigger-btn:hover {
+  background: var(--md-sys-color-surface-container-high);
+}
+
+.range-trigger-btn:active {
+  transform: scale(.99);
+}
+
+.range-trigger-btn[aria-pressed='true'] {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  border-color: color-mix(in oklab, var(--md-sys-color-primary) 35%, transparent);
+  border-radius: var(--md-sys-shape-corner-lg);
+}
+
+.range-trigger-ico {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  opacity: 0.85;
+}
+
+.range-trigger-label {
+  font-size: 11.5px;
+  font-weight: 620;
+  color: var(--md-sys-color-on-surface-variant);
+  flex: none;
+  white-space: nowrap;
+}
+
+.range-trigger-btn[aria-pressed='true'] .range-trigger-label {
+  color: var(--md-sys-color-on-primary-container);
+  opacity: 0.85;
+}
+
+.range-trigger-val {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 650;
+}
+
+.range-trigger-val.is-placeholder {
+  color: var(--md-sys-color-on-surface-variant);
+  font-weight: 500;
+}
+
+.range-trigger-days {
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: color-mix(in oklab, var(--md-sys-color-primary) 16%, transparent);
+  color: var(--md-sys-color-primary);
+}
+
+.range-trigger-btn[aria-pressed='true'] .range-trigger-days {
+  background: color-mix(in oklab, var(--md-sys-color-on-primary-container) 12%, transparent);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+.range-trigger-chevron {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  opacity: 0.7;
+  transition: transform var(--spring-fast-spatial-duration) var(--spring-fast-spatial);
+}
+
+.range-trigger-btn[aria-expanded='true'] .range-trigger-chevron {
+  transform: rotate(180deg);
+}
+
+.range-clear-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  padding: 0;
+  border: 1px solid var(--md-sys-color-outline-subtle);
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface-variant);
+  cursor: pointer;
+  transition: background-color var(--spring-fast-effects-duration) var(--easing-standard),
+              color var(--spring-fast-effects-duration) var(--easing-standard),
+              transform var(--spring-fast-spatial-duration) var(--spring-fast-spatial);
+}
+
+.range-clear-btn:hover {
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+}
+
+.range-clear-btn:active {
+  transform: scale(.93);
+}
+
+.range-clear-btn svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+.range-popover {
+  padding: 14px;
+  width: min(616px, calc(100vw - 24px));
+  max-height: calc(100dvh - 28px);
+  overflow: auto;
+  border: 1px solid var(--card-border);
+  border-radius: var(--md-sys-shape-corner-xl);
+  background: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface);
+  box-shadow: var(--md-sys-elevation-3);
+  font-family: var(--font-ui);
+  overscroll-behavior: contain;
+}
+
+.range-popover.is-single-month {
+  width: min(336px, calc(100vw - 24px));
+}
+
+.range-popover::backdrop {
+  background: color-mix(in oklab, var(--md-sys-color-scrim, #000) 24%, transparent);
+}
+
+@supports (position-area: block-end) {
+  .range-popover {
+    position-anchor: --device-range-trigger;
+    inset: auto;
+    margin: 6px 0 0;
+    position-area: block-end center;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+
+  .range-popover::backdrop {
+    background: transparent;
+  }
+}
+
+.range-popover.is-manual-open {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  z-index: 90;
+  display: block;
+  height: fit-content;
+}
+
+.range-cal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.range-cal-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.range-preset-chip {
+  appearance: none;
+  padding: 4px 9px;
+  border: 1px solid var(--md-sys-color-outline-subtle);
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface-variant);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--spring-fast-effects-duration) var(--easing-standard),
+              color var(--spring-fast-effects-duration) var(--easing-standard),
+              border-color var(--spring-fast-effects-duration) var(--easing-standard);
+}
+
+.range-preset-chip:hover {
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+}
+
+.range-preset-chip.is-active {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  border-color: color-mix(in oklab, var(--md-sys-color-primary) 35%, transparent);
+}
+
+.range-cal-nav-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.range-cal-nav-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--md-sys-color-outline-subtle);
+  border-radius: var(--md-sys-shape-corner-sm);
+  background: var(--card-bg);
+  color: var(--md-sys-color-on-surface);
+  cursor: pointer;
+  flex: none;
+  transition: background-color var(--spring-fast-effects-duration) var(--easing-standard),
+              border-color var(--spring-fast-effects-duration) var(--easing-standard);
+}
+
+.range-cal-nav-btn:hover:not(:disabled) {
+  background: var(--md-sys-color-surface-container-high);
+}
+
+.range-cal-nav-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.range-cal-nav-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+.range-cal-titles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  flex: 1 1 auto;
+  text-align: center;
+}
+
+.range-popover.is-single-month .range-cal-titles {
+  grid-template-columns: 1fr;
+}
+
+.range-cal-month-title {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--md-sys-color-on-surface);
+  font-variant-numeric: tabular-nums;
+}
+
+.range-cal-months {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.range-popover.is-single-month .range-cal-months {
+  grid-template-columns: 1fr;
+}
+
+.range-cal-month {
+  min-width: 0;
+}
+
+.range-cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  padding: 5px 0;
+  margin-bottom: 6px;
+  border-radius: var(--md-sys-shape-corner-sm);
+  background: var(--md-sys-color-surface-container);
+  text-align: center;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.range-cal-weekdays span:first-child,
+.range-cal-weekdays span:last-child {
+  color: var(--tone-bad);
+  opacity: 0.85;
+}
+
+.range-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  row-gap: 4px;
+  column-gap: 0;
+}
+
+.range-cal-pad {
+  height: 44px;
+}
+
+.range-cal-day {
+  position: relative;
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  height: 44px;
+  width: 100%;
+  padding: 2px 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  isolation: isolate;
+  transition: color var(--spring-fast-effects-duration) var(--easing-standard);
+}
+
+/* Soft continuous flight-style range band behind cells */
+.range-cal-day.is-in-range::before,
+.range-cal-day.is-hover-range::before,
+.range-cal-day.is-range-start.has-range-band::before,
+.range-cal-day.is-range-end.has-range-band::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background: color-mix(in oklab, var(--md-sys-color-primary) 13%, transparent);
+}
+
+.range-cal-day.is-range-start.has-range-band::before {
+  left: 50%;
+}
+
+.range-cal-day.is-range-end.has-range-band::before {
+  right: 50%;
+}
+
+/* Rounded solid blue pill for endpoints and subtle hover pill for normal days */
+.range-cal-day::after {
+  content: '';
+  position: absolute;
+  inset: 0 2px;
+  z-index: -1;
+  border-radius: 8px;
+  background: transparent;
+  transition: background-color var(--spring-fast-effects-duration) var(--easing-standard),
+              transform var(--spring-fast-spatial-duration) var(--spring-fast-spatial);
+}
+
+.range-cal-day:hover:not(:disabled):not(.is-range-start):not(.is-range-end):not(.is-range-single)::after {
+  background: color-mix(in oklab, var(--md-sys-color-primary) 12%, transparent);
+}
+
+.range-cal-day.is-in-range,
+.range-cal-day.is-hover-range {
+  color: var(--md-sys-color-primary);
+  font-weight: 650;
+}
+
+.range-cal-day.is-range-start,
+.range-cal-day.is-range-end,
+.range-cal-day.is-range-single {
+  color: var(--md-sys-color-on-primary);
+  font-weight: 720;
+}
+
+.range-cal-day.is-range-start::after,
+.range-cal-day.is-range-end::after,
+.range-cal-day.is-range-single::after {
+  background: var(--md-sys-color-primary);
+}
+
+.range-cal-day.is-today:not(.is-range-start):not(.is-range-end):not(.is-range-single)::after {
+  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--md-sys-color-primary) 55%, transparent);
+}
+
+.range-cal-day:disabled {
+  color: var(--md-sys-color-on-surface-variant);
+  opacity: 0.34;
+  cursor: not-allowed;
+}
+
+.range-cal-tag {
+  font-size: 9.5px;
+  line-height: 1;
+  font-weight: 680;
+  min-height: 10px;
+  letter-spacing: 0.01em;
+}
+
+.range-cal-day.is-today:not(.is-range-start):not(.is-range-end):not(.is-range-single) .range-cal-tag {
+  color: var(--md-sys-color-primary);
+}
+
+.range-cal-num {
+  font-size: 13px;
+  line-height: 1.15;
+}
+
+.range-cal-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: transparent;
+}
+
+.range-cal-day.has-data .range-cal-dot {
+  background: var(--md-sys-color-primary);
+  opacity: 0.65;
+}
+
+.range-cal-day.is-range-start.has-data .range-cal-dot,
+.range-cal-day.is-range-end.has-data .range-cal-dot,
+.range-cal-day.is-range-single.has-data .range-cal-dot {
+  background: var(--md-sys-color-on-primary);
+  opacity: 0.9;
+}
+
+.range-cal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--md-sys-color-outline-subtle);
+}
+
+.range-cal-status {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.range-cal-status strong {
+  color: var(--md-sys-color-on-surface);
+  font-weight: 700;
+}
+
+.range-cal-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.range-cal-actions .primary-btn,
+.range-cal-actions .m3e-text-btn {
+  height: 32px;
+  padding: 0 14px;
+  font-size: 12px;
 }
 
 .entity-periods {
@@ -2950,6 +3470,11 @@ select.input.filter-select {
   .m3e-icon-btn,
   .m3e-menu,
   .m3e-dialog,
+  .range-popover,
+  .range-trigger-btn,
+  .range-clear-btn,
+  .range-preset-chip,
+  .range-cal-nav-btn,
   .toggle-switch,
   .snackbar,
   .input,
@@ -2964,6 +3489,11 @@ select.input.filter-select {
   .tab-btn[aria-selected='true'],
   .scope-btn[aria-selected='true'],
   .period-btn[aria-pressed='true'],
+  .range-trigger-btn[aria-pressed='true'],
+  .range-preset-chip.is-active,
+  .range-cal-day.is-range-start::after,
+  .range-cal-day.is-range-end::after,
+  .range-cal-day.is-range-single::after,
   .mode-btn[aria-checked='true'],
   .m3e-menu-item[aria-checked='true'],
   #btn-sync,

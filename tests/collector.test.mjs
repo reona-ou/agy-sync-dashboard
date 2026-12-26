@@ -234,6 +234,8 @@ test('LocalUsageCollector scans SQLite DBs and deduplicates shared responseId ac
 
     const todayKey = toLocalDateKey(ts1);
     assert.equal(snap.byDate[todayKey].totalTokens, 7600);
+    assert.equal(snap.byDateModel[todayKey]['gemini-4-hydrogen'].totalTokens, 5400);
+    assert.equal(snap.byDateModel[todayKey]['claude-sonnet-4-6'].totalTokens, 2200);
 
     // Verify per-model 15-minute slot aggregation (bySlotModel) and 1-minute family timeline (byMinute)
     assert.ok(snap.bySlotModel);

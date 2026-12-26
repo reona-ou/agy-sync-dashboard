@@ -281,7 +281,7 @@ export async function createDashboardService(options = {}) {
       nowMs,
     });
     if (calibrationUpdates && Object.keys(calibrationUpdates).length > 0) {
-      calibration = mergeCalibrationMaps(effectiveCalibration, calibrationUpdates);
+      calibration = { ...effectiveCalibration, ...calibrationUpdates };
       void fsp
         .writeFile(calibrationFile, JSON.stringify(calibration, null, 2) + '\n', 'utf8')
         .catch(() => {});

@@ -1231,6 +1231,7 @@ export class LocalUsageCollector {
 
     const totals = emptyBucket();
     const byDate = Object.create(null);
+    const byDateModel = Object.create(null);
     const byModel = Object.create(null);
     const bySlot = Object.create(null);
     const byMinute = Object.create(null);
@@ -1245,6 +1246,12 @@ export class LocalUsageCollector {
 
       if (!byDate[gen.dateKey]) byDate[gen.dateKey] = emptyBucket();
       addToBucket(byDate[gen.dateKey], gen, cost);
+
+      if (!byDateModel[gen.dateKey]) byDateModel[gen.dateKey] = Object.create(null);
+      if (!byDateModel[gen.dateKey][gen.modelId]) {
+        byDateModel[gen.dateKey][gen.modelId] = emptyBucket();
+      }
+      addToBucket(byDateModel[gen.dateKey][gen.modelId], gen, cost);
 
       if (gen.timestampMs >= slotCutoffMs) {
         const slotKey = String(Math.floor(gen.timestampMs / SLOT_MS));
@@ -1297,6 +1304,7 @@ export class LocalUsageCollector {
       },
       latestGeneration: formatLatestGeneration(latestGen),
       byDate,
+      byDateModel,
       byModel,
       bySlot,
       byMinute,

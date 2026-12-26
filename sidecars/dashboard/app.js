@@ -32,6 +32,8 @@
       fcPrior5hUsed: (v) => `前5h用量 ${v}`,
       fcPrior7dUsed: (v) => `上周用量 ${v}`,
       fcCurrCycleTip: (range, active) => (active ? `本周期区间：${range}` : '本周期尚未开始'),
+      fcRefillBadge: '中途重置',
+      fcRefillTip: (at, fullTotal) => `检测到中途额度重置（重置时间未变），已自 ${at} 起重新统计 · 原周期累计 ${fullTotal}`,
       fcPrevCycleTip: (range) => `统计区间：${range}`,
       fcEstRem: (v) => `预计剩余 ~${v}`,
       fcEstRemNone: '预计剩余 --',
@@ -86,6 +88,30 @@
         '7d': '当前周期',
         all: '历史累计',
       },
+      rangeLabel: '日期区间',
+      rangePlaceholder: '选择起止日期…',
+      rangePickerAria: '选择日期区间',
+      rangeDaysTag: (n) => `${n} 天`,
+      rangeStartTag: '起',
+      rangeEndTag: '止',
+      rangeSingleTag: '单日',
+      rangeTodayTag: '今',
+      rangeWeekdays: ['日', '一', '二', '三', '四', '五', '六'],
+      rangeMonthTitle: (y, m) => `${y}年 ${m}月`,
+      rangePrevMonth: '上个月',
+      rangeNextMonth: '下个月',
+      rangeHintStart: '请点击开始日期',
+      rangeHintEnd: (s) => `起点 ${s}，请选结束日期（再点同日查单日）`,
+      rangeClearBtn: '清除',
+      rangeDoneBtn: '确定',
+      rangePresets: {
+        last7: '近 7 天',
+        last14: '近 14 天',
+        last30: '近 30 天',
+        thisMonth: '本月',
+        lastMonth: '上月',
+      },
+      rangePartialModelNote: '部分旧版设备快照暂无该区间的按模型日明细',
       noPeriodData: (label) => `${label}暂无用量记录，可切换上方周期查看。`,
       noScopePeriodData: (scope, label) => `${scope} · ${label}暂无用量记录，可切换上方筛选或周期查看。`,
       noData: '暂无统计数据，请确认本地会话或同步目录。',
@@ -305,6 +331,8 @@
       fcPrior5hUsed: (v) => `Prev 5h ${v}`,
       fcPrior7dUsed: (v) => `Last 7d ${v}`,
       fcCurrCycleTip: (range, active) => (active ? `Current cycle: ${range}` : 'Current cycle not started yet'),
+      fcRefillBadge: 'Mid-cycle refill',
+      fcRefillTip: (at, fullTotal) => `Mid-cycle quota refill detected (reset time unchanged); counting since ${at} · Full cycle total ${fullTotal}`,
       fcPrevCycleTip: (range) => `Window: ${range}`,
       fcEstRem: (v) => `Est. left ~${v}`,
       fcEstRemNone: 'Est. left --',
@@ -359,6 +387,31 @@
         '7d': 'Current cycle',
         all: 'All-time',
       },
+      rangeLabel: 'Date range',
+      rangePlaceholder: 'Select start & end dates…',
+      rangePickerAria: 'Select date range',
+      rangeDaysTag: (n) => `${n}d`,
+      rangeStartTag: 'Start',
+      rangeEndTag: 'End',
+      rangeSingleTag: '1d',
+      rangeTodayTag: 'Today',
+      rangeWeekdays: ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'],
+      rangeMonthTitle: (y, m) =>
+        new Date(y, m - 1, 1).toLocaleString('en-US', { month: 'short', year: 'numeric' }),
+      rangePrevMonth: 'Previous month',
+      rangeNextMonth: 'Next month',
+      rangeHintStart: 'Click a start date',
+      rangeHintEnd: (s) => `Start ${s} — pick end date (click again for 1 day)`,
+      rangeClearBtn: 'Clear',
+      rangeDoneBtn: 'Done',
+      rangePresets: {
+        last7: 'Last 7d',
+        last14: 'Last 14d',
+        last30: 'Last 30d',
+        thisMonth: 'This month',
+        lastMonth: 'Last month',
+      },
+      rangePartialModelNote: 'Some legacy peer snapshots lack per-model daily data for this range',
       noPeriodData: (label) => `No usage recorded for ${label}. Switch period above to inspect other ranges.`,
       noScopePeriodData: (scope, label) => `${scope} · No usage recorded for ${label}. Switch filter or period above.`,
       noData: 'No token records found yet.',
@@ -578,6 +631,8 @@
       fcPrior5hUsed: (v) => `前5h ${v}`,
       fcPrior7dUsed: (v) => `先週 ${v}`,
       fcCurrCycleTip: (range, active) => (active ? `今周期の範囲: ${range}` : '今周期はまだ開始されていません'),
+      fcRefillBadge: '途中リセット',
+      fcRefillTip: (at, fullTotal) => `途中の枠リセットを検出（リセット時刻変更なし）。${at} 以降を集計中 · 元周期合計 ${fullTotal}`,
       fcPrevCycleTip: (range) => `集計区間: ${range}`,
       fcEstRem: (v) => `推定残量 ~${v}`,
       fcEstRemNone: '推定残量 --',
@@ -632,6 +687,30 @@
         '7d': '今周期',
         all: '全期間累計',
       },
+      rangeLabel: '期間指定',
+      rangePlaceholder: '開始・終了日を選択…',
+      rangePickerAria: '日付範囲を選択',
+      rangeDaysTag: (n) => `${n}日間`,
+      rangeStartTag: '開始',
+      rangeEndTag: '終了',
+      rangeSingleTag: '単日',
+      rangeTodayTag: '今日',
+      rangeWeekdays: ['日', '月', '火', '水', '木', '金', '土'],
+      rangeMonthTitle: (y, m) => `${y}年${m}月`,
+      rangePrevMonth: '前の月',
+      rangeNextMonth: '次の月',
+      rangeHintStart: '開始日をクリックしてください',
+      rangeHintEnd: (s) => `開始 ${s} — 終了日を選択（同日クリックで単日）`,
+      rangeClearBtn: 'クリア',
+      rangeDoneBtn: '完了',
+      rangePresets: {
+        last7: '直近7日',
+        last14: '直近14日',
+        last30: '直近30日',
+        thisMonth: '今月',
+        lastMonth: '先月',
+      },
+      rangePartialModelNote: '一部の旧版デバイスにはこの期間のモデル別日次データがありません',
       noPeriodData: (label) => `${label}の使用記録はありません。上の期間を切り替えて確認できます。`,
       noScopePeriodData: (scope, label) => `${scope} · ${label}の使用記録はありません。上のフィルターまたは期間を切り替えてください。`,
       noData: '統計データがまだありません。ローカル会話または同期ディレクトリを確認してください。',
@@ -833,7 +912,11 @@
     dashboard: null,
     selectedDateKey: null,
     devicesPeriod: '5h',
+    devicesPrevPeriod: '5h',
     devicesModel: 'all',
+    devicesCustomRange: null,
+    rangePickerOpen: false,
+    rangePickerDraft: null,
     archivedCollapsed: false,
     deviceActionPending: '',
     deviceActionError: '',
@@ -1497,6 +1580,9 @@
     const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
 
     function activateTab(tab, focusIt) {
+      if (tab.id !== 'tab-devices' && state.rangePickerOpen) {
+        closeDeviceRangePicker(false);
+      }
       for (const tb of tabs) {
         const active = tb === tab;
         tb.setAttribute('aria-selected', String(active));
@@ -1587,6 +1673,8 @@
     }
     const themeMenuEl = document.getElementById('theme-menu');
     if (themeMenuEl) themeMenuEl.setAttribute('aria-label', dict.themeMenuLabel);
+    const rangePopoverEl = document.getElementById('device-range-popover');
+    if (rangePopoverEl) rangePopoverEl.setAttribute('aria-label', dict.rangePickerAria);
     document.querySelectorAll('[data-pwd-target]').forEach((btn) => {
       const target = document.getElementById(btn.dataset.pwdTarget);
       const label = target && target.type === 'text' ? dict.hidePassword : dict.showPassword;
@@ -1688,15 +1776,17 @@
       dot.classList.add('warn');
       badge.classList.add('warn');
       badge.textContent = dict.badgeLocalOnly;
+      badge.title = badge.textContent;
     } else if (status.mode === 'sync-error') {
       dot.classList.add('err');
       badge.classList.add('err');
       badge.textContent = dict.badgeSyncErr;
-      badge.title = status.error || '';
+      badge.title = status.error || badge.textContent;
     } else {
       dot.classList.add('ok');
       badge.classList.add('ok');
       badge.textContent = dict.badgeSynced(count);
+      badge.title = badge.textContent;
     }
   }
 
@@ -2215,9 +2305,25 @@
           const rateTip =
             fc.burnRatePerHour > 0 ? dict.fcRateTip(fmtTokens(fc.burnRatePerHour), basisLabel) : '';
           const currRange = fmtCycleRange(fc.cycleStartMs, fc.cycleEndMs);
-          const currTip = currRange ? dict.fcCurrCycleTip(currRange, fc.cycleActive !== false) : '';
+          const refillTip =
+            fc.midCycleRefill && fc.refillAtMs
+              ? dict.fcRefillTip(fmtCyclePoint(fc.refillAtMs), fmtTokens(fc.fullCycleUsedTokens || 0))
+              : '';
+          const currTip = refillTip
+            ? `${refillTip}${currRange ? ` · ${currRange}` : ''}`
+            : currRange
+              ? dict.fcCurrCycleTip(currRange, fc.cycleActive !== false)
+              : '';
           const prevRange = fmtCycleRange(fc.prevCycleStartMs, fc.prevCycleEndMs);
           const prevTip = prevRange ? dict.fcPrevCycleTip(prevRange) : '';
+
+          const refillBadgeEl = fc.midCycleRefill
+            ? el('span', {
+                className: 'forecast-refill-badge',
+                text: dict.fcRefillBadge,
+                ...(refillTip ? { title: refillTip } : {}),
+              })
+            : null;
 
           const currCacheEl =
             fc.currCacheHitRate !== null && fc.currCacheHitRate !== undefined
@@ -2234,6 +2340,7 @@
             { className: 'quota-forecast', ...(rateTip ? { title: rateTip } : {}) },
             [
               el('div', { className: 'forecast-metrics' }, [
+                refillBadgeEl,
                 el('span', { text: currStr, ...(currTip ? { title: currTip } : {}) }),
                 el('span', { text: prevStr, ...(prevTip ? { title: prevTip } : {}) }),
                 el('span', { text: remStr }),
@@ -2583,11 +2690,14 @@
     if (!opts?.fromUserAction && active && root.contains(active) && active.tagName === 'SELECT') {
       return;
     }
+    const popoverEl = document.getElementById('device-range-popover');
+    const focusInPopover = Boolean(popoverEl && active && popoverEl.contains(active));
     const focusedPeriod =
-      active && root.contains(active) ? active.getAttribute('data-period') : null;
+      !focusInPopover && active && root.contains(active) ? active.getAttribute('data-period') : null;
     const focusedId =
-      active && root.contains(active) && active.id ? active.id : null;
+      !focusInPopover && active && root.contains(active) && active.id ? active.id : null;
     renderBody();
+    if (focusInPopover) return;
     if (focusedPeriod) {
       const nextBtn = root.querySelector(`.period-btn[data-period="${focusedPeriod}"]`);
       if (nextBtn) nextBtn.focus({ preventScroll: true });
@@ -2669,9 +2779,18 @@
     return el('div', { className: 'period-meta-bar' }, items);
   }
 
-  function buildEntityPeriodsRow(entity, activePeriod, fallbackAllBucket) {
+  function buildEntityPeriodsRow(entity, activePeriod, fallbackAllBucket, customRangeChip = null) {
     const dict = t();
     const row = el('div', { className: 'entity-periods' });
+    if (customRangeChip) {
+      row.appendChild(
+        el('span', {
+          className: 'entity-period-chip active',
+          text: `${customRangeChip.label} ${fmtTokens(customRangeChip.tokens || 0)}`,
+          title: `${customRangeChip.title}: ${Number(customRangeChip.tokens || 0).toLocaleString()} tokens`,
+        })
+      );
+    }
     for (const pKey of PERIOD_KEYS) {
       const b = getPeriodBucket(entity, pKey, fallbackAllBucket);
       const label = periodTabLabel(dict, pKey, true);
@@ -2686,10 +2805,727 @@
     return row;
   }
 
+  // ── Flight-Style Date Range Picker (Devices Page) ──
+
+  function supportsNativePopover() {
+    return typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
+  }
+
+  function parseDateKey(key) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(key || ''));
+    if (!m) return null;
+    return { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) };
+  }
+
+  function formatDateKey(year, month, day) {
+    return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+
+  function getTodayDateKey(data) {
+    if (parseDateKey(data?.merged?.todayKey)) return data.merged.todayKey;
+    const now = new Date();
+    return formatDateKey(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  }
+
+  function shiftDateKey(key, deltaDays) {
+    const p = parseDateKey(key);
+    if (!p) return key;
+    const d = new Date(p.year, p.month - 1, p.day + deltaDays);
+    return formatDateKey(d.getFullYear(), d.getMonth() + 1, d.getDate());
+  }
+
+  function addMonths(year, month, delta) {
+    const d = new Date(year, month - 1 + delta, 1);
+    return { year: d.getFullYear(), month: d.getMonth() + 1 };
+  }
+
+  function diffDaysInclusive(startKey, endKey) {
+    const s = parseDateKey(startKey);
+    const e = parseDateKey(endKey);
+    if (!s || !e) return 0;
+    const ms = Date.UTC(e.year, e.month - 1, e.day) - Date.UTC(s.year, s.month - 1, s.day);
+    return Math.max(1, Math.round(ms / 86400000) + 1);
+  }
+
+  function formatShortDateRange(startKey, endKey) {
+    if (!startKey) return '';
+    if (!endKey || startKey === endKey) return startKey.slice(5).replace('-', '/');
+    const s = parseDateKey(startKey);
+    const e = parseDateKey(endKey);
+    if (s && e && s.year === e.year) {
+      return `${startKey.slice(5).replace('-', '/')}–${endKey.slice(5).replace('-', '/')}`;
+    }
+    return `${startKey}–${endKey}`;
+  }
+
+  function formatFullDateRange(startKey, endKey) {
+    if (!startKey) return '';
+    if (!endKey || startKey === endKey) return startKey;
+    return `${startKey} → ${endKey}`;
+  }
+
+  function emptyUsageBucket() {
+    return {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      thinkingTokens: 0,
+      totalTokens: 0,
+      generations: 0,
+      costUsd: 0,
+      costTokens: 0,
+      cacheHitRate: 0,
+    };
+  }
+
+  function accumulateUsageBucket(dst, src) {
+    if (!src) return dst;
+    dst.inputTokens += Number(src.inputTokens || 0);
+    dst.outputTokens += Number(src.outputTokens || 0);
+    dst.cacheReadTokens += Number(src.cacheReadTokens || 0);
+    dst.cacheWriteTokens += Number(src.cacheWriteTokens || 0);
+    dst.thinkingTokens += Number(src.thinkingTokens || 0);
+    dst.totalTokens += Number(src.totalTokens || 0);
+    dst.generations += Number(src.generations || 0);
+    dst.costUsd += Number(src.costUsd || 0);
+    dst.costTokens += Number(src.costTokens || 0);
+    return dst;
+  }
+
+  function finalizeUsageBucket(bucket) {
+    const denom = bucket.inputTokens + bucket.cacheReadTokens;
+    bucket.cacheHitRate = denom > 0 ? bucket.cacheReadTokens / denom : 0;
+    return bucket;
+  }
+
+  function sumDailyBuckets(byDateMap, startKey, endKey) {
+    const acc = emptyUsageBucket();
+    if (!byDateMap || typeof byDateMap !== 'object' || !startKey || !endKey) return acc;
+    for (const [dk, bucket] of Object.entries(byDateMap)) {
+      if (dk >= startKey && dk <= endKey) {
+        accumulateUsageBucket(acc, bucket);
+      }
+    }
+    return finalizeUsageBucket(acc);
+  }
+
+  function sumDeviceRangeBucket(dev, startKey, endKey, modelId = null) {
+    if (!dev || !startKey || !endKey) return emptyUsageBucket();
+    if (!modelId) {
+      return sumDailyBuckets(dev.byDate, startKey, endKey);
+    }
+    const acc = emptyUsageBucket();
+    const byDateModel = dev.byDateModel;
+    if (!byDateModel || typeof byDateModel !== 'object') return acc;
+    for (const [dk, mMap] of Object.entries(byDateModel)) {
+      if (dk < startKey || dk > endKey || !mMap || typeof mMap !== 'object') continue;
+      if (mMap[modelId]) {
+        accumulateUsageBucket(acc, mMap[modelId]);
+      }
+    }
+    return finalizeUsageBucket(acc);
+  }
+
+  function deviceRangeBucketCost(dev, rangeBucket, startKey, endKey) {
+    if (!rangeBucket) return 0;
+    const total = Number(rangeBucket.totalTokens || 0);
+    const costTokens = Number(rangeBucket.costTokens || 0);
+    const recorded = Number(rangeBucket.costUsd || 0);
+    if (costTokens > 0 && (total <= 0 || costTokens >= total)) return recorded;
+    const byDateModel = dev?.byDateModel;
+    if (byDateModel && typeof byDateModel === 'object') {
+      const perModel = new Map();
+      for (const [dk, mMap] of Object.entries(byDateModel)) {
+        if (dk < startKey || dk > endKey || !mMap) continue;
+        for (const [mId, mb] of Object.entries(mMap)) {
+          if (!perModel.has(mId)) perModel.set(mId, emptyUsageBucket());
+          accumulateUsageBucket(perModel.get(mId), mb);
+        }
+      }
+      if (perModel.size > 0) {
+        let usd = 0;
+        for (const [mId, mb] of perModel.entries()) {
+          const modelMeta = dev.models?.[mId] || { modelId: mId, displayName: mId };
+          usd += bucketCost(modelMeta, mb);
+        }
+        if (usd > 0) return usd;
+      }
+    }
+    return recorded;
+  }
+
+  function computeCustomRangeModelStats(devices, allModels, startKey, endKey) {
+    const modelMap = new Map();
+    const byIdMeta = new Map((allModels || []).map((m) => [m.modelId, m]));
+    let hasPartialModelBreakdown = false;
+
+    for (const dev of devices || []) {
+      const devAllRange = sumDailyBuckets(dev.byDate, startKey, endKey);
+      let devModelTokensInRange = 0;
+      const byDateModel = dev.byDateModel;
+      if (byDateModel && typeof byDateModel === 'object') {
+        for (const [dk, mMap] of Object.entries(byDateModel)) {
+          if (dk < startKey || dk > endKey || !mMap) continue;
+          for (const [mId, mb] of Object.entries(mMap)) {
+            if (!modelMap.has(mId)) {
+              const meta = byIdMeta.get(mId) || dev.models?.[mId] || { modelId: mId, displayName: mId };
+              modelMap.set(mId, { model: meta, bucket: emptyUsageBucket() });
+            }
+            accumulateUsageBucket(modelMap.get(mId).bucket, mb);
+            devModelTokensInRange += Number(mb?.totalTokens || 0);
+          }
+        }
+      }
+      if (devAllRange.totalTokens > 0 && devModelTokensInRange === 0) {
+        hasPartialModelBreakdown = true;
+      }
+    }
+
+    const activeModels = Array.from(modelMap.values())
+      .map(({ model, bucket }) => ({ model, bucket: finalizeUsageBucket(bucket) }))
+      .filter((item) => item.bucket.totalTokens > 0)
+      .sort((a, b) => b.bucket.totalTokens - a.bucket.totalTokens);
+
+    return { activeModels, hasPartialModelBreakdown };
+  }
+
+  function isDualMonthViewport() {
+    return window.innerWidth >= 560;
+  }
+
+  function getEffectiveDraftRange(draft) {
+    if (!draft?.start) return { start: null, end: null, isHoverPreview: false };
+    if (draft.end) {
+      return draft.start <= draft.end
+        ? { start: draft.start, end: draft.end, isHoverPreview: false }
+        : { start: draft.end, end: draft.start, isHoverPreview: false };
+    }
+    if (draft.hover) {
+      return draft.start <= draft.hover
+        ? { start: draft.start, end: draft.hover, isHoverPreview: true }
+        : { start: draft.hover, end: draft.start, isHoverPreview: true };
+    }
+    return { start: draft.start, end: null, isHoverPreview: false };
+  }
+
+  function syncRangePopoverHighlight(popover) {
+    const dict = t();
+    const draft = state.rangePickerDraft;
+    const todayKey = getTodayDateKey(state.dashboard);
+    const eff = getEffectiveDraftRange(draft);
+    const hasBand = Boolean(eff.start && eff.end && eff.start !== eff.end);
+
+    popover.querySelectorAll('.range-cal-day[data-date]').forEach((btn) => {
+      const dk = btn.dataset.date;
+      const isSingle = Boolean(eff.start && eff.end && eff.start === eff.end && dk === eff.start);
+      const isStart = Boolean(!isSingle && eff.start && dk === eff.start);
+      const isEnd = Boolean(!isSingle && eff.end && dk === eff.end);
+      const isInRange = Boolean(hasBand && dk > eff.start && dk < eff.end);
+
+      btn.classList.toggle('is-range-single', isSingle);
+      btn.classList.toggle('is-range-start', isStart);
+      btn.classList.toggle('is-range-end', isEnd);
+      btn.classList.toggle('has-range-band', hasBand && (isStart || isEnd));
+      btn.classList.toggle('is-in-range', isInRange && !eff.isHoverPreview);
+      btn.classList.toggle('is-hover-range', isInRange && eff.isHoverPreview);
+      btn.setAttribute('aria-pressed', String(isSingle || isStart || isEnd));
+
+      const tagEl = btn.querySelector('.range-cal-tag');
+      if (tagEl) {
+        if (isSingle) tagEl.textContent = dict.rangeSingleTag;
+        else if (isStart) tagEl.textContent = dict.rangeStartTag;
+        else if (isEnd) tagEl.textContent = dict.rangeEndTag;
+        else if (dk === todayKey) tagEl.textContent = dict.rangeTodayTag;
+        else tagEl.textContent = '';
+      }
+    });
+
+    const statusEl = popover.querySelector('.range-cal-status');
+    if (statusEl) {
+      statusEl.textContent = '';
+      if (draft?.start && draft?.end) {
+        const s = draft.start <= draft.end ? draft.start : draft.end;
+        const e = draft.start <= draft.end ? draft.end : draft.start;
+        const days = diffDaysInclusive(s, e);
+        statusEl.appendChild(el('strong', { text: formatFullDateRange(s, e) }));
+        statusEl.appendChild(document.createTextNode(` · ${dict.rangeDaysTag(days)}`));
+      } else if (draft?.start) {
+        statusEl.textContent = dict.rangeHintEnd(draft.start);
+      } else {
+        statusEl.textContent = dict.rangeHintStart;
+      }
+    }
+  }
+
+  function applyCustomDateRange(startKey, endKey, { closeAfter = false } = {}) {
+    const start = startKey <= endKey ? startKey : endKey;
+    const end = startKey <= endKey ? endKey : startKey;
+    if (state.devicesPeriod !== 'custom' && PERIOD_KEYS.includes(state.devicesPeriod)) {
+      state.devicesPrevPeriod = state.devicesPeriod;
+    }
+    state.devicesCustomRange = { start, end };
+    state.devicesPeriod = 'custom';
+    if (state.rangePickerDraft) {
+      state.rangePickerDraft.start = start;
+      state.rangePickerDraft.end = end;
+      state.rangePickerDraft.hover = null;
+    }
+    if (state.dashboard) renderDevices(state.dashboard, { fromUserAction: true });
+    if (closeAfter) {
+      closeDeviceRangePicker(true);
+    } else if (state.rangePickerOpen) {
+      renderDeviceRangePopover();
+    }
+  }
+
+  function clearCustomDateRange({ closeAfter = false } = {}) {
+    state.devicesCustomRange = null;
+    if (state.devicesPeriod === 'custom') {
+      state.devicesPeriod = PERIOD_KEYS.includes(state.devicesPrevPeriod) ? state.devicesPrevPeriod : '5h';
+    }
+    if (state.rangePickerDraft) {
+      state.rangePickerDraft.start = null;
+      state.rangePickerDraft.end = null;
+      state.rangePickerDraft.hover = null;
+    }
+    if (state.dashboard) renderDevices(state.dashboard, { fromUserAction: true });
+    if (closeAfter) {
+      closeDeviceRangePicker(true);
+    } else if (state.rangePickerOpen) {
+      renderDeviceRangePopover();
+    }
+  }
+
+  function renderDeviceRangePopover() {
+    const popover = document.getElementById('device-range-popover');
+    if (!popover) return;
+    const dict = t();
+    const todayKey = getTodayDateKey(state.dashboard);
+    const todayParts = parseDateKey(todayKey) || {
+      year: new Date().getFullYear(),
+      month: new Date().getMonth() + 1,
+      day: new Date().getDate(),
+    };
+    const dual = isDualMonthViewport();
+    popover.classList.toggle('is-single-month', !dual);
+    popover.setAttribute('aria-label', dict.rangePickerAria);
+
+    if (!state.rangePickerDraft) {
+      const anchor = parseDateKey(state.devicesCustomRange?.end || todayKey) || todayParts;
+      const base = dual ? addMonths(anchor.year, anchor.month, -1) : { year: anchor.year, month: anchor.month };
+      state.rangePickerDraft = {
+        start: state.devicesCustomRange?.start || null,
+        end: state.devicesCustomRange?.end || null,
+        hover: null,
+        viewYear: base.year,
+        viewMonth: base.month,
+      };
+    }
+
+    const draft = state.rangePickerDraft;
+    const monthsToRender = dual
+      ? [
+          { year: draft.viewYear, month: draft.viewMonth },
+          addMonths(draft.viewYear, draft.viewMonth, 1),
+        ]
+      : [{ year: draft.viewYear, month: draft.viewMonth }];
+
+    // Daily totals across devices for dot indicators & tooltips
+    const dailyTotals = state.dashboard?.merged?.byDate || {};
+    const curMonthStart = formatDateKey(todayParts.year, todayParts.month, 1);
+    const prevMonthRef = addMonths(todayParts.year, todayParts.month, -1);
+    const prevMonthStart = formatDateKey(prevMonthRef.year, prevMonthRef.month, 1);
+    const prevMonthLastDay = new Date(prevMonthRef.year, prevMonthRef.month, 0).getDate();
+    const prevMonthEnd = formatDateKey(prevMonthRef.year, prevMonthRef.month, prevMonthLastDay);
+
+    const presets = [
+      { key: 'last7', label: dict.rangePresets.last7, start: shiftDateKey(todayKey, -6), end: todayKey },
+      { key: 'last14', label: dict.rangePresets.last14, start: shiftDateKey(todayKey, -13), end: todayKey },
+      { key: 'last30', label: dict.rangePresets.last30, start: shiftDateKey(todayKey, -29), end: todayKey },
+      { key: 'thisMonth', label: dict.rangePresets.thisMonth, start: curMonthStart, end: todayKey },
+      { key: 'lastMonth', label: dict.rangePresets.lastMonth, start: prevMonthStart, end: prevMonthEnd },
+    ];
+
+    popover.textContent = '';
+
+    // 1. Quick presets bar
+    const presetsBar = el('div', { className: 'range-cal-presets' });
+    for (const p of presets) {
+      const isActive =
+        Boolean(draft.start && draft.end && draft.start === p.start && draft.end === p.end);
+      presetsBar.appendChild(
+        el('button', {
+          type: 'button',
+          className: `range-preset-chip${isActive ? ' is-active' : ''}`,
+          text: p.label,
+          onClick: () => {
+            const endParts = parseDateKey(p.end) || todayParts;
+            const nextBase = dual
+              ? addMonths(endParts.year, endParts.month, -1)
+              : { year: endParts.year, month: endParts.month };
+            draft.viewYear = nextBase.year;
+            draft.viewMonth = nextBase.month;
+            applyCustomDateRange(p.start, p.end);
+          },
+        })
+      );
+    }
+    popover.appendChild(el('div', { className: 'range-cal-top' }, [presetsBar]));
+
+    // 2. Navigation & month titles
+    const lastShown = monthsToRender[monthsToRender.length - 1];
+    const canGoNext =
+      lastShown.year < todayParts.year ||
+      (lastShown.year === todayParts.year && lastShown.month < todayParts.month);
+
+    const prevBtn = el('button', {
+      type: 'button',
+      className: 'range-cal-nav-btn',
+      'aria-label': dict.rangePrevMonth,
+      title: dict.rangePrevMonth,
+      onClick: () => {
+        const next = addMonths(draft.viewYear, draft.viewMonth, -1);
+        draft.viewYear = next.year;
+        draft.viewMonth = next.month;
+        renderDeviceRangePopover();
+      },
+    });
+    prevBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>';
+
+    const nextBtn = el('button', {
+      type: 'button',
+      className: 'range-cal-nav-btn',
+      disabled: !canGoNext,
+      'aria-label': dict.rangeNextMonth,
+      title: dict.rangeNextMonth,
+      onClick: () => {
+        if (!canGoNext) return;
+        const next = addMonths(draft.viewYear, draft.viewMonth, 1);
+        draft.viewYear = next.year;
+        draft.viewMonth = next.month;
+        renderDeviceRangePopover();
+      },
+    });
+    nextBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
+
+    const titles = el(
+      'div',
+      { className: 'range-cal-titles' },
+      monthsToRender.map((m) =>
+        el('div', { className: 'range-cal-month-title', text: dict.rangeMonthTitle(m.year, m.month) })
+      )
+    );
+
+    popover.appendChild(el('div', { className: 'range-cal-nav-row' }, [prevBtn, titles, nextBtn]));
+
+    // 3. Calendar month grids
+    const monthsWrap = el('div', { className: 'range-cal-months' });
+    monthsWrap.addEventListener('pointerleave', () => {
+      if (draft.start && !draft.end && draft.hover) {
+        draft.hover = null;
+        syncRangePopoverHighlight(popover);
+      }
+    });
+
+    for (const { year, month } of monthsToRender) {
+      const monthBox = el('div', { className: 'range-cal-month' });
+      const weekdays = el(
+        'div',
+        { className: 'range-cal-weekdays', 'aria-hidden': 'true' },
+        dict.rangeWeekdays.map((wd) => el('span', { text: wd }))
+      );
+      monthBox.appendChild(weekdays);
+
+      const grid = el('div', { className: 'range-cal-grid' });
+      const firstWeekday = new Date(year, month - 1, 1).getDay();
+      const daysInMonth = new Date(year, month, 0).getDate();
+
+      for (let i = 0; i < firstWeekday; i++) {
+        grid.appendChild(el('span', { className: 'range-cal-pad', 'aria-hidden': 'true' }));
+      }
+
+      for (let day = 1; day <= daysInMonth; day++) {
+        const dk = formatDateKey(year, month, day);
+        const isFuture = dk > todayKey;
+        const isToday = dk === todayKey;
+        const dayTokens = Number(dailyTotals[dk]?.totalTokens || 0);
+        const hasData = dayTokens > 0;
+        const dayTitle = hasData
+          ? `${dk} · ${fmtTokens(dayTokens)} (${dayTokens.toLocaleString()} tokens)`
+          : dk;
+
+        const btn = el(
+          'button',
+          {
+            type: 'button',
+            className: `range-cal-day${isToday ? ' is-today' : ''}${hasData ? ' has-data' : ''}`,
+            'data-date': dk,
+            disabled: isFuture,
+            title: dayTitle,
+            'aria-label': dayTitle,
+            'aria-pressed': 'false',
+          },
+          [
+            el('span', { className: 'range-cal-tag', text: isToday ? dict.rangeTodayTag : '' }),
+            el('span', { className: 'range-cal-num', text: String(day) }),
+            el('span', { className: 'range-cal-dot', 'aria-hidden': 'true' }),
+          ]
+        );
+
+        if (!isFuture) {
+          btn.addEventListener('pointerenter', () => {
+            if (draft.start && !draft.end && draft.hover !== dk) {
+              draft.hover = dk;
+              syncRangePopoverHighlight(popover);
+            }
+          });
+          btn.addEventListener('click', () => {
+            if (!draft.start || draft.end) {
+              // Start a fresh round-trip range selection
+              draft.start = dk;
+              draft.end = null;
+              draft.hover = null;
+              syncRangePopoverHighlight(popover);
+              return;
+            }
+            // Complete round-trip range (auto-orders start <= end, same day = single day)
+            applyCustomDateRange(draft.start, dk);
+          });
+        }
+
+        grid.appendChild(btn);
+      }
+
+      monthBox.appendChild(grid);
+      monthsWrap.appendChild(monthBox);
+    }
+
+    popover.appendChild(monthsWrap);
+
+    // 4. Footer with selection status & Clear / Done actions
+    const statusEl = el('div', { className: 'range-cal-status' });
+    const actions = el('div', { className: 'range-cal-actions' }, [
+      el('button', {
+        type: 'button',
+        className: 'm3e-text-btn',
+        text: dict.rangeClearBtn,
+        onClick: () => clearCustomDateRange({ closeAfter: true }),
+      }),
+      el('button', {
+        type: 'button',
+        className: 'primary-btn',
+        text: dict.rangeDoneBtn,
+        onClick: () => {
+          if (draft.start && draft.end) {
+            applyCustomDateRange(draft.start, draft.end, { closeAfter: true });
+          } else if (draft.start && !draft.end) {
+            applyCustomDateRange(draft.start, draft.start, { closeAfter: true });
+          } else {
+            closeDeviceRangePicker(true);
+          }
+        },
+      }),
+    ]);
+
+    popover.appendChild(el('div', { className: 'range-cal-footer' }, [statusEl, actions]));
+    syncRangePopoverHighlight(popover);
+  }
+
+  function updateRangeTriggerExpanded(expanded) {
+    const trigger = document.getElementById('devices-range-trigger');
+    if (trigger) trigger.setAttribute('aria-expanded', String(Boolean(expanded)));
+  }
+
+  function openDeviceRangePicker() {
+    const popover = document.getElementById('device-range-popover');
+    if (!popover) return;
+    const todayKey = getTodayDateKey(state.dashboard);
+    const dual = isDualMonthViewport();
+    const anchorKey = state.devicesCustomRange?.end || todayKey;
+    const anchorParts = parseDateKey(anchorKey) || {
+      year: new Date().getFullYear(),
+      month: new Date().getMonth() + 1,
+      day: new Date().getDate(),
+    };
+    let viewBase = dual
+      ? addMonths(anchorParts.year, anchorParts.month, -1)
+      : { year: anchorParts.year, month: anchorParts.month };
+    // If start & end fall in two adjacent months in dual mode, anchor on start's month
+    if (dual && state.devicesCustomRange?.start && state.devicesCustomRange?.end) {
+      const sp = parseDateKey(state.devicesCustomRange.start);
+      const ep = parseDateKey(state.devicesCustomRange.end);
+      if (sp && ep && (sp.year !== ep.year || sp.month !== ep.month)) {
+        const nextOfStart = addMonths(sp.year, sp.month, 1);
+        if (nextOfStart.year === ep.year && nextOfStart.month === ep.month) {
+          viewBase = { year: sp.year, month: sp.month };
+        }
+      }
+    }
+
+    state.rangePickerDraft = {
+      start: state.devicesCustomRange?.start || null,
+      end: state.devicesCustomRange?.end || null,
+      hover: null,
+      viewYear: viewBase.year,
+      viewMonth: viewBase.month,
+    };
+    state.rangePickerOpen = true;
+    renderDeviceRangePopover();
+
+    if (supportsNativePopover()) {
+      try {
+        if (!popover.matches(':popover-open')) popover.showPopover();
+      } catch {
+        popover.classList.add('is-manual-open');
+      }
+    } else {
+      popover.classList.add('is-manual-open');
+    }
+    updateRangeTriggerExpanded(true);
+  }
+
+  function closeDeviceRangePicker(restoreFocus = false) {
+    const popover = document.getElementById('device-range-popover');
+    state.rangePickerOpen = false;
+    if (popover) {
+      if (supportsNativePopover()) {
+        try {
+          if (popover.matches(':popover-open')) popover.hidePopover();
+        } catch {}
+      }
+      popover.classList.remove('is-manual-open');
+    }
+    updateRangeTriggerExpanded(false);
+    if (restoreFocus) {
+      const trigger = document.getElementById('devices-range-trigger');
+      if (trigger) trigger.focus({ preventScroll: true });
+    }
+  }
+
+  function setupDeviceRangePopover() {
+    const popover = document.getElementById('device-range-popover');
+    if (!popover) return;
+    if (supportsNativePopover()) {
+      popover.addEventListener('toggle', (e) => {
+        const isOpen = e.newState === 'open';
+        state.rangePickerOpen = isOpen;
+        updateRangeTriggerExpanded(isOpen);
+      });
+    } else {
+      document.addEventListener('click', (e) => {
+        if (!state.rangePickerOpen) return;
+        const trigger = document.getElementById('devices-range-trigger');
+        if (popover.contains(e.target) || (trigger && trigger.contains(e.target))) return;
+        closeDeviceRangePicker(false);
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && state.rangePickerOpen) {
+          closeDeviceRangePicker(true);
+        }
+      });
+    }
+
+    let lastDual = isDualMonthViewport();
+    window.addEventListener('resize', () => {
+      if (!state.rangePickerOpen) return;
+      const nextDual = isDualMonthViewport();
+      if (nextDual !== lastDual) {
+        lastDual = nextDual;
+        if (nextDual && state.rangePickerDraft) {
+          const todayParts = parseDateKey(getTodayDateKey(state.dashboard));
+          const rightMonth = addMonths(state.rangePickerDraft.viewYear, state.rangePickerDraft.viewMonth, 1);
+          if (
+            todayParts &&
+            (rightMonth.year > todayParts.year ||
+              (rightMonth.year === todayParts.year && rightMonth.month > todayParts.month))
+          ) {
+            const shifted = addMonths(state.rangePickerDraft.viewYear, state.rangePickerDraft.viewMonth, -1);
+            state.rangePickerDraft.viewYear = shifted.year;
+            state.rangePickerDraft.viewMonth = shifted.month;
+          }
+        }
+        renderDeviceRangePopover();
+      }
+    });
+  }
+
+  function buildRangeTriggerRow(customRange, isActive) {
+    const dict = t();
+    const calSvg =
+      '<svg class="range-trigger-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>';
+    const chevronSvg =
+      '<svg class="range-trigger-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+
+    const triggerBtn = el('button', {
+      type: 'button',
+      id: 'devices-range-trigger',
+      className: 'range-trigger-btn',
+      'aria-pressed': String(isActive),
+      'aria-expanded': String(Boolean(state.rangePickerOpen)),
+      'aria-controls': 'device-range-popover',
+      onClick: () => {
+        if (state.rangePickerOpen) {
+          closeDeviceRangePicker(true);
+        } else {
+          openDeviceRangePicker();
+        }
+      },
+    });
+    triggerBtn.innerHTML = calSvg;
+    triggerBtn.appendChild(el('span', { className: 'range-trigger-label', text: dict.rangeLabel }));
+
+    if (customRange?.start && customRange?.end) {
+      const days = diffDaysInclusive(customRange.start, customRange.end);
+      triggerBtn.appendChild(
+        el('span', {
+          className: 'range-trigger-val',
+          text: formatFullDateRange(customRange.start, customRange.end),
+        })
+      );
+      triggerBtn.appendChild(el('span', { className: 'range-trigger-days', text: dict.rangeDaysTag(days) }));
+    } else {
+      triggerBtn.appendChild(
+        el('span', { className: 'range-trigger-val is-placeholder', text: dict.rangePlaceholder })
+      );
+    }
+
+    const chevWrap = document.createElement('span');
+    chevWrap.innerHTML = chevronSvg;
+    if (chevWrap.firstChild) triggerBtn.appendChild(chevWrap.firstChild);
+
+    const row = el('div', { className: 'range-trigger-row' }, [triggerBtn]);
+
+    if (customRange?.start && customRange?.end) {
+      const clearBtn = el('button', {
+        type: 'button',
+        id: 'devices-range-clear',
+        className: 'range-clear-btn',
+        'aria-label': dict.rangeClearBtn,
+        title: dict.rangeClearBtn,
+        onClick: () => clearCustomDateRange({ closeAfter: false }),
+      });
+      clearBtn.innerHTML =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+      row.appendChild(clearBtn);
+    }
+
+    return row;
+  }
+
   function renderDevices(data, opts) {
     const dict = t();
     const root = document.getElementById('devices-root');
-    const activePeriod = PERIOD_KEYS.includes(state.devicesPeriod) ? state.devicesPeriod : '5h';
+    const isCustomRange =
+      state.devicesPeriod === 'custom' &&
+      Boolean(state.devicesCustomRange?.start && state.devicesCustomRange?.end);
+    const activePeriod = isCustomRange
+      ? 'custom'
+      : PERIOD_KEYS.includes(state.devicesPeriod)
+        ? state.devicesPeriod
+        : '5h';
     state.devicesPeriod = activePeriod;
 
     rerenderPreservingFocus(
@@ -2722,11 +3558,24 @@
           return;
         }
 
-        // Model filter on Devices page: only live-display models with >0 usage in the active period.
-        const activePeriodModels = allModels
-          .map((m) => ({ model: m, bucket: getPeriodBucket(m, activePeriod, m) }))
-          .filter((item) => Number(item.bucket.totalTokens || 0) > 0)
-          .sort((a, b) => Number(b.bucket.totalTokens || 0) - Number(a.bucket.totalTokens || 0));
+        const customStart = isCustomRange ? state.devicesCustomRange.start : null;
+        const customEnd = isCustomRange ? state.devicesCustomRange.end : null;
+        const customAllDevicesBucket = isCustomRange
+          ? finalizeUsageBucket(
+              devices.reduce((acc, dev) => accumulateUsageBucket(acc, sumDailyBuckets(dev.byDate, customStart, customEnd)), emptyUsageBucket())
+            )
+          : null;
+        const customModelStats = isCustomRange
+          ? computeCustomRangeModelStats(devices, allModels, customStart, customEnd)
+          : null;
+
+        // Model filter on Devices page: only live-display models with >0 usage in the active period/range.
+        const activePeriodModels = isCustomRange
+          ? customModelStats.activeModels
+          : allModels
+              .map((m) => ({ model: m, bucket: getPeriodBucket(m, activePeriod, m) }))
+              .filter((item) => Number(item.bucket.totalTokens || 0) > 0)
+              .sort((a, b) => Number(b.bucket.totalTokens || 0) - Number(a.bucket.totalTokens || 0));
 
         const selectedModelItem =
           state.devicesModel !== 'all'
@@ -2739,10 +3588,18 @@
         const scopePeriods = selectedModel
           ? getMergedPeriods({ periods: selectedModel.periods })
           : mergedPeriods;
+        const activeScopeBucket = isCustomRange
+          ? selectedModelItem
+            ? selectedModelItem.bucket
+            : customAllDevicesBucket
+          : scopePeriods?.[activePeriod] || {};
 
         if (allModels.length) {
+          const allScopeTokens = isCustomRange
+            ? customAllDevicesBucket?.totalTokens || 0
+            : mergedPeriods[activePeriod]?.totalTokens || 0;
           const allOptLabel = activePeriodModels.length
-            ? `${dict.allModelsOption} (${activePeriodModels.length}) · ${fmtTokens(mergedPeriods[activePeriod]?.totalTokens || 0)}`
+            ? `${dict.allModelsOption} (${activePeriodModels.length}) · ${fmtTokens(allScopeTokens)}`
             : `${dict.allModelsOption} · ${dict.noActiveModelsOption}`;
           const modelOptions = [
             { value: 'all', label: allOptLabel },
@@ -2767,21 +3624,45 @@
 
         card.appendChild(
           buildPeriodSelector(scopePeriods, activePeriod, (nextPeriod) => {
+            state.devicesPrevPeriod = nextPeriod;
             state.devicesPeriod = nextPeriod;
             if (state.dashboard) renderDevices(state.dashboard, { fromUserAction: true });
           })
         );
-        card.appendChild(buildPeriodMetaBar(scopePeriods, activePeriod));
+        card.appendChild(buildRangeTriggerRow(state.devicesCustomRange, isCustomRange));
 
-        const periodTotal = Math.max(0, Number(scopePeriods?.[activePeriod]?.totalTokens || 0));
+        if (isCustomRange) {
+          const days = diffDaysInclusive(customStart, customEnd);
+          const metaItems = [
+            el('span', {
+              className: 'period-meta-desc',
+              text: `${formatFullDateRange(customStart, customEnd)} (${dict.rangeDaysTag(days)})`,
+            }),
+            el('span', { text: fmtTokens(activeScopeBucket.totalTokens || 0) }),
+            el('span', { text: `${Number(activeScopeBucket.generations || 0)} ${dict.gens}` }),
+            el('span', { text: `${dict.cacheTok} ${fmtPct(activeScopeBucket.cacheHitRate || 0)}` }),
+          ];
+          card.appendChild(el('div', { className: 'period-meta-bar' }, metaItems));
+          if (selectedModel && customModelStats?.hasPartialModelBreakdown) {
+            card.appendChild(el('div', { className: 'notice', text: dict.rangePartialModelNote }));
+          }
+        } else {
+          card.appendChild(buildPeriodMetaBar(scopePeriods, activePeriod));
+        }
+
+        const periodTotal = Math.max(0, Number(activeScopeBucket?.totalTokens || 0));
         const getDevScopeEntity = (dev) =>
           selectedModel ? dev.models?.[selectedModel.modelId] || null : dev;
         const getDevFallbackAll = (dev) =>
           selectedModel ? dev.models?.[selectedModel.modelId]?.periods?.all || null : dev.totals;
+        const getDevActiveBucket = (dev) =>
+          isCustomRange
+            ? sumDeviceRangeBucket(dev, customStart, customEnd, selectedModel?.modelId || null)
+            : getPeriodBucket(getDevScopeEntity(dev), activePeriod, getDevFallbackAll(dev));
 
         const sortedDevices = [...devices].sort((a, b) => {
-          const aTok = Number(getPeriodBucket(getDevScopeEntity(a), activePeriod, getDevFallbackAll(a)).totalTokens || 0);
-          const bTok = Number(getPeriodBucket(getDevScopeEntity(b), activePeriod, getDevFallbackAll(b)).totalTokens || 0);
+          const aTok = Number(getDevActiveBucket(a).totalTokens || 0);
+          const bTok = Number(getDevActiveBucket(b).totalTokens || 0);
           if (bTok !== aTok) return bTok - aTok;
           if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
           return Number(b.totals?.totalTokens || 0) - Number(a.totals?.totalTokens || 0);
@@ -2802,17 +3683,18 @@
           const isStale = !dev.isArchived && dev.updatedAt && now - dev.updatedAt > 24 * 3600 * 1000;
           const devEntity = getDevScopeEntity(dev);
           const fallbackAll = getDevFallbackAll(dev);
-          const pBucket = getPeriodBucket(devEntity, activePeriod, fallbackAll);
+          const pBucket = getDevActiveBucket(dev);
           const pTokens = Number(pBucket.totalTokens || 0);
-          const share = selectedModel
-            ? periodTotal > 0
-              ? pTokens / periodTotal
-              : 0
-            : typeof pBucket.shareRatio === 'number'
-              ? pBucket.shareRatio
-              : periodTotal > 0
+          const share =
+            isCustomRange || selectedModel
+              ? periodTotal > 0
                 ? pTokens / periodTotal
-                : 0;
+                : 0
+              : typeof pBucket.shareRatio === 'number'
+                ? pBucket.shareRatio
+                : periodTotal > 0
+                  ? pTokens / periodTotal
+                  : 0;
           const pct = pTokens > 0 ? Math.max(2, Math.min(100, Math.round(share * 100))) : 0;
           const devMeta = [dev.platform, fmtRelative(dev.updatedAt)].filter(Boolean).join(' · ');
 
@@ -2821,12 +3703,16 @@
             el('span', { text: `${dict.cacheTok} ${fmtPct(pBucket.cacheHitRate || 0)}` }),
             el('span', { text: `${Number(pBucket.generations || 0)} ${dict.gens}` }),
           ];
-          if (!selectedModel) {
+          if (!selectedModel && !isCustomRange) {
             subItems.push(el('span', { text: `${dev.conversationCount} ${dict.convs}` }));
           }
-          const devUsd = selectedModel
-            ? bucketCost(devEntity, pBucket)
-            : deviceBucketCost(dev, pBucket, activePeriod);
+          const devUsd = isCustomRange
+            ? selectedModel
+              ? bucketCost(selectedModel, pBucket)
+              : deviceRangeBucketCost(dev, pBucket, customStart, customEnd)
+            : selectedModel
+              ? bucketCost(devEntity, pBucket)
+              : deviceBucketCost(dev, pBucket, activePeriod);
           if (devUsd > 0) {
             subItems.push(el('span', { text: `≈ ${fmtUsd(devUsd)}`, title: dict.costLabel }));
           }
@@ -2886,6 +3772,14 @@
             subItems.push(actions);
           }
 
+          const customChip = isCustomRange
+            ? {
+                label: formatShortDateRange(customStart, customEnd),
+                title: formatFullDateRange(customStart, customEnd),
+                tokens: pTokens,
+              }
+            : null;
+
           return el('div', { className: dev.isArchived ? 'entity-row is-archived' : 'entity-row' }, [
             el('div', { className: 'entity-top' }, [
               el('div', { className: 'entity-title' }, [
@@ -2904,7 +3798,7 @@
               el('div', { className: 'meter-fill', style: { width: `${pct}%` } }),
             ]),
             el('div', { className: 'entity-sub' }, subItems),
-            buildEntityPeriodsRow(devEntity, activePeriod, fallbackAll),
+            buildEntityPeriodsRow(devEntity, activePeriod, fallbackAll, customChip),
           ]);
         };
 
@@ -4421,6 +5315,7 @@
 
   watchHostTheme();
   setupThemeMenu();
+  setupDeviceRangePopover();
   setupTopbarScroll();
   setupPasswordToggles();
   setupTabs();

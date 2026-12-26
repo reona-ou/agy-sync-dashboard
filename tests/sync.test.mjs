@@ -14,6 +14,7 @@ import {
   WINDOW_7D_MS,
   buildQuotaForecasts,
   classifyModelFamily,
+  mergeCalibrationMaps,
 } from '../sidecars/dashboard/forecast.mjs';
 import { createDashboardService, createStandaloneHttpServer, pickNativeFolder } from '../sidecars/dashboard/main.mjs';
 import {
@@ -23,6 +24,7 @@ import {
   parseRpcGeneratorContext,
 } from '../sidecars/dashboard/quota.mjs';
 import { SNAPSHOT_SCHEMA_VERSION, SyncManager, applyCyclePeriodsToMerged, mergeDeviceSnapshots } from '../sidecars/dashboard/sync.mjs';
+import { sanitizePeerSnapshot } from '../sidecars/dashboard/snapshot-sanitizer.mjs';
 import { PriceBook } from '../sidecars/dashboard/pricing.mjs';
 import { compareSemver, extractTarGzBuffer, isAllowedGitHubUrl } from '../sidecars/dashboard/updater.mjs';
 import { parsePropfindXml } from '../sidecars/dashboard/webdav.mjs';
@@ -2799,4 +2801,283 @@ test('mergeDeviceSnapshots enriches legacy/partial peer snapshots using receiver
   assert.ok(Math.abs(merged.devices[0].totals.costUsd - 0.96) < 1e-6);
   // Input snapshot must remain unmutated
   assert.equal(legacyPeer.local.totals.costUsd, undefined);
+});
+
+test('mergeDeviceSnapshots and sanitizePeerSnapshot expose per-device byDate and byDateModel with legacy slot fallback', () => {
+  const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+  const d1 = toLocalDateKey(nowMs - 3 * 86400_000);
+  const d2 = toLocalDateKey(nowMs - 1 * 86400_000);
+  const slotD2 = String(Math.floor((nowMs - 1 * 86400_000) / SLOT_MS));
+
+  const modernRaw = {
+    schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+    deviceId: 'gpu-workstation',
+    deviceName: 'GPU-Workstation',
+    updatedAt: nowMs,
+    local: {
+      collectedAt: nowMs,
+      conversationCount: 3,
+      totals: {
+        inputTokens: 100_000,
+        outputTokens: 100_000,
+        cacheReadTokens: 800_000,
+        cacheWriteTokens: 0,
+        thinkingTokens: 0,
+        totalTokens: 1_000_000,
+        generations: 4,
+      },
+      byDate: {
+        [d1]: { inputTokens: 40_000, outputTokens: 40_000, cacheReadTokens: 320_000, totalTokens: 400_000, generations: 2 },
+        [d2]: { inputTokens: 60_000, outputTokens: 60_000, cacheReadTokens: 480_000, totalTokens: 600_000, generations: 2 },
+      },
+      byDateModel: {
+        [d1]: {
+          'gemini-4-hydrogen-medium': { inputTokens: 40_000, outputTokens: 40_000, cacheReadTokens: 320_000, totalTokens: 400_000, generations: 2 },
+        },
+        [d2]: {
+          'gemini-4-hydrogen-medium': { inputTokens: 60_000, outputTokens: 60_000, cacheReadTokens: 480_000, totalTokens: 600_000, generations: 2 },
+        },
+      },
+      byModel: {
+        'gemini-4-hydrogen-medium': {
+          displayName: 'Gemini 4 Hydrogen (Medium)',
+          inputTokens: 100_000,
+          outputTokens: 100_000,
+          cacheReadTokens: 800_000,
+          totalTokens: 1_000_000,
+          generations: 4,
+        },
+      },
+      recentConversations: [],
+    },
+  };
+
+  const legacySlotPeer = {
+    schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+    deviceId: 'laptop-legacy',
+    deviceName: 'Laptop-Legacy',
+    updatedAt: nowMs,
+    local: {
+      collectedAt: nowMs,
+      conversationCount: 1,
+      totals: {
+        inputTokens: 50_000,
+        outputTokens: 50_000,
+        cacheReadTokens: 400_000,
+        cacheWriteTokens: 0,
+        thinkingTokens: 0,
+        totalTokens: 500_000,
+        generations: 2,
+      },
+      byDate: {
+        [d2]: { inputTokens: 50_000, outputTokens: 50_000, cacheReadTokens: 400_000, totalTokens: 500_000, generations: 2 },
+      },
+      bySlotModel: {
+        [slotD2]: {
+          'claude-sonnet-4-6': { inputTokens: 50_000, outputTokens: 50_000, cacheReadTokens: 400_000, totalTokens: 500_000, generations: 2 },
+        },
+      },
+      byModel: {
+        'claude-sonnet-4-6': {
+          displayName: 'Claude Sonnet 4.6',
+          inputTokens: 50_000,
+          outputTokens: 50_000,
+          cacheReadTokens: 400_000,
+          totalTokens: 500_000,
+          generations: 2,
+        },
+      },
+      recentConversations: [],
+    },
+  };
+
+  const sanitizedModern = sanitizePeerSnapshot(modernRaw, { now: nowMs });
+  assert.ok(sanitizedModern);
+  assert.equal(sanitizedModern.local.byDateModel[d1]['gemini-4-hydrogen-medium'].totalTokens, 400_000);
+  assert.equal(sanitizedModern.local.byDateModel[d2]['gemini-4-hydrogen-medium'].totalTokens, 600_000);
+
+  const priceBook = new PriceBook({ enabled: false });
+  const merged = mergeDeviceSnapshots([sanitizedModern, legacySlotPeer], 'gpu-workstation', nowMs, null, priceBook);
+
+  const devModern = merged.devices.find((d) => d.deviceId === 'gpu-workstation');
+  const devLegacy = merged.devices.find((d) => d.deviceId === 'laptop-legacy');
+  assert.ok(devModern && devLegacy);
+
+  assert.equal(devModern.byDate[d1].totalTokens, 400_000);
+  assert.equal(devModern.byDate[d2].totalTokens, 600_000);
+  assert.equal(devModern.byDateModel[d1]['gemini-4-hydrogen-medium'].totalTokens, 400_000);
+  assert.ok(devModern.byDateModel[d1]['gemini-4-hydrogen-medium'].costUsd > 0);
+  assert.equal(devModern.byDateModel[d1]['gemini-4-hydrogen-medium'].costTokens, 400_000);
+
+  // Legacy peer without byDateModel gets derived daily model buckets from bySlotModel
+  assert.equal(devLegacy.byDate[d2].totalTokens, 500_000);
+  assert.equal(devLegacy.byDateModel[d2]['claude-sonnet-4-6'].totalTokens, 500_000);
+});
+
+test('buildQuotaForecasts detects mid-cycle quota refills (full, partial, offline), guards capacity spikes, and syncs/expires anchors', () => {
+  const minOf = (ms) => String(Math.floor(ms / MINUTE_MS));
+  const resetMs = Date.UTC(2026, 11, 30, 0, 0, 0);
+  const resetIso = new Date(resetMs).toISOString();
+  const makeQuota = (remFrac, rIso = resetIso) => ({
+    connected: true,
+    accountHash: 'acc-refill',
+    groups: [
+      {
+        id: 'gemini',
+        family: 'gemini',
+        title: 'Gemini',
+        windows: [
+          {
+            kind: 'weekly',
+            windowId: 'gemini-weekly',
+            remainingFraction: remFrac,
+            resetTime: rIso,
+            disabled: false,
+          },
+        ],
+      },
+    ],
+  });
+
+  const t1 = resetMs - 3 * 86400_000; // 3 days before reset
+  const tRefill = t1 + 6 * 3600_000;
+  const tAfter = tRefill + 30 * 60_000;
+
+  // 1) Normal usage before refill: 60M used -> remaining 0.40 => capacity calibrated at 100M
+  const merged1 = {
+    byMinute: {
+      [minOf(t1 - 60_000)]: { gemini: { totalTokens: 60_000_000, nonCacheTokens: 6_000_000, generations: 50 } },
+    },
+    legacyByDate: {},
+  };
+  const step1 = buildQuotaForecasts({ quota: makeQuota(0.4), merged: merged1, calibration: {}, nowMs: t1 });
+  let cal = { ...step1.calibrationUpdates };
+  const calKey = 'acc-refill:gemini:weekly';
+  assert.equal(cal[calKey].capacityTokens, 100_000_000);
+  assert.equal(cal[calKey].lastObs.remFrac, 0.4);
+
+  // 2) Online full refill while resetTime is unchanged: remFrac jumps 0.40 -> 1.00
+  const step2 = buildQuotaForecasts({ quota: makeQuota(1.0), merged: merged1, calibration: cal, nowMs: tRefill });
+  cal = { ...cal, ...step2.calibrationUpdates };
+  const fc2 = step2.quota.groups[0].windows[0].forecast;
+  assert.equal(fc2.midCycleRefill, true);
+  assert.equal(fc2.refillAtMs, tRefill);
+  assert.equal(fc2.currUsedTokens, 0);
+  assert.equal(fc2.fullCycleUsedTokens, 60_000_000);
+  assert.equal(cal[calKey].refillAnchor.remFrac, 1);
+
+  // 3) Post-refill usage: 10M tokens drop remFrac 1.00 -> 0.90 => capacity stays 100M, remaining 90M
+  const merged3 = {
+    byMinute: {
+      ...merged1.byMinute,
+      [minOf(tAfter - 60_000)]: { gemini: { totalTokens: 10_000_000, nonCacheTokens: 1_000_000, generations: 8 } },
+    },
+    legacyByDate: {},
+  };
+  const step3 = buildQuotaForecasts({ quota: makeQuota(0.9), merged: merged3, calibration: cal, nowMs: tAfter });
+  cal = { ...cal, ...step3.calibrationUpdates };
+  const fc3 = step3.quota.groups[0].windows[0].forecast;
+  assert.equal(fc3.midCycleRefill, true);
+  assert.equal(fc3.currUsedTokens, 10_000_000);
+  assert.equal(fc3.fullCycleUsedTokens, 70_000_000);
+  assert.equal(fc3.estimatedCapacityTokens, 100_000_000);
+  assert.equal(fc3.estimatedRemainingTokens, 90_000_000);
+
+  // 4) Online partial refill in the same cycle: spend 40M more (50M total -> 0.50), server adds +0.30 -> 0.80, then spend 10M -> 0.70
+  const tDrop = tAfter + 2 * 3600_000;
+  const mergedDrop = {
+    byMinute: {
+      ...merged3.byMinute,
+      [minOf(tDrop - 60_000)]: { gemini: { totalTokens: 40_000_000, nonCacheTokens: 4_000_000, generations: 20 } },
+    },
+    legacyByDate: {},
+  };
+  const stepDrop = buildQuotaForecasts({ quota: makeQuota(0.5), merged: mergedDrop, calibration: cal, nowMs: tDrop });
+  cal = { ...cal, ...stepDrop.calibrationUpdates };
+
+  const tPartial = tDrop + 30 * 60_000;
+  const stepPartial = buildQuotaForecasts({ quota: makeQuota(0.8), merged: mergedDrop, calibration: cal, nowMs: tPartial });
+  cal = { ...cal, ...stepPartial.calibrationUpdates };
+  assert.equal(cal[calKey].refillAnchor.remFrac, 0.8);
+  assert.equal(cal[calKey].refillAnchor.atMs, tPartial);
+
+  const tPartialAfter = tPartial + 20 * 60_000;
+  const mergedPartial = {
+    byMinute: {
+      ...mergedDrop.byMinute,
+      [minOf(tPartialAfter - 60_000)]: { gemini: { totalTokens: 10_000_000, nonCacheTokens: 1_000_000, generations: 5 } },
+    },
+    legacyByDate: {},
+  };
+  const stepPartialUsed = buildQuotaForecasts({
+    quota: makeQuota(0.7),
+    merged: mergedPartial,
+    calibration: cal,
+    nowMs: tPartialAfter,
+  });
+  const fcPartial = stepPartialUsed.quota.groups[0].windows[0].forecast;
+  assert.equal(fcPartial.midCycleRefill, true);
+  assert.equal(fcPartial.currUsedTokens, 10_000_000);
+  assert.equal(fcPartial.estimatedCapacityTokens, 100_000_000);
+  assert.equal(fcPartial.estimatedRemainingTokens, 70_000_000);
+
+  // 5) Offline full refill fallback: no lastObs, known capacity 100M, rawCurrUsed 60M, remFrac=1.0 -> auto-anchors
+  const offlineRes = buildQuotaForecasts({
+    quota: makeQuota(1.0),
+    merged: merged1,
+    calibration: { [calKey]: { capacityTokens: 100_000_000, updatedAt: t1 - 86400_000 } },
+    nowMs: tRefill,
+  });
+  const fcOffline = offlineRes.quota.groups[0].windows[0].forecast;
+  assert.equal(fcOffline.midCycleRefill, true);
+  assert.equal(fcOffline.currUsedTokens, 0);
+  assert.equal(offlineRes.calibrationUpdates[calKey].refillAnchor.atMs, tRefill);
+
+  // 6) Capacity anti-poisoning guard: uncaptured offline refill + 2% usage with 60M pre-refill tokens (rawCap 3B > 2.5x 100M)
+  const guardedRes = buildQuotaForecasts({
+    quota: makeQuota(0.98),
+    merged: merged1,
+    calibration: { [calKey]: { capacityTokens: 100_000_000, updatedAt: t1 - 86400_000 } },
+    nowMs: tRefill,
+  });
+  const fcGuarded = guardedRes.quota.groups[0].windows[0].forecast;
+  assert.equal(fcGuarded.capacitySource, 'calibrated-guarded');
+  assert.equal(fcGuarded.estimatedCapacityTokens, 100_000_000);
+  // Must not overwrite historical 100M capacity with 3B spike
+  assert.equal(guardedRes.calibrationUpdates[calKey].capacityTokens, 100_000_000);
+
+  // 7) Cross-device sanitizer & mergeCalibrationMaps preserve anchor, and next resetTime expires it cleanly
+  const peerSnap = sanitizePeerSnapshot(
+    {
+      schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+      deviceId: 'gpu-workstation',
+      deviceName: 'GPU-Workstation',
+      updatedAt: tPartial,
+      local: {
+        collectedAt: tPartial,
+        conversationCount: 1,
+        totals: { inputTokens: 10, outputTokens: 10, cacheReadTokens: 0, totalTokens: 20, generations: 1 },
+        byDate: {},
+        byModel: {},
+        recentConversations: [],
+      },
+      quotaCalibration: cal,
+    },
+    { now: tPartial }
+  );
+  assert.ok(peerSnap?.quotaCalibration?.[calKey]?.refillAnchor);
+  const mergedCal = mergeCalibrationMaps({}, peerSnap.quotaCalibration);
+  assert.equal(mergedCal[calKey].refillAnchor.atMs, tPartial);
+  assert.equal(mergedCal[calKey].refillAnchor.remFrac, 0.8);
+
+  const nextResetMs = resetMs + WINDOW_7D_MS;
+  const nextCycleStep = buildQuotaForecasts({
+    quota: makeQuota(0.95, new Date(nextResetMs).toISOString()),
+    merged: { byMinute: {}, legacyByDate: {} },
+    calibration: mergedCal,
+    nowMs: resetMs + 3600_000,
+  });
+  const fcNext = nextCycleStep.quota.groups[0].windows[0].forecast;
+  assert.equal(fcNext.midCycleRefill, false);
+  assert.equal(nextCycleStep.calibrationUpdates[calKey].refillAnchor, undefined);
 });
