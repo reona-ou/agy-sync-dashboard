@@ -3058,7 +3058,7 @@
     }
   }
 
-  function applyCustomDateRange(startKey, endKey, { closeAfter = false } = {}) {
+  function applyCustomDateRange(startKey, endKey, { closeAfter = false, rerenderPopover = false } = {}) {
     const start = startKey <= endKey ? startKey : endKey;
     const end = startKey <= endKey ? endKey : startKey;
     if (state.devicesPeriod !== 'custom' && PERIOD_KEYS.includes(state.devicesPeriod)) {
@@ -3075,7 +3075,18 @@
     if (closeAfter) {
       closeDeviceRangePicker(true);
     } else if (state.rangePickerOpen) {
-      renderDeviceRangePopover();
+      const popover = document.getElementById('device-range-popover');
+      if (rerenderPopover || !popover) {
+        renderDeviceRangePopover();
+      } else {
+        popover.querySelectorAll('.range-preset-chip[data-preset-start]').forEach((chip) => {
+          chip.classList.toggle(
+            'is-active',
+            chip.dataset.presetStart === start && chip.dataset.presetEnd === end
+          );
+        });
+        syncRangePopoverHighlight(popover);
+      }
     }
   }
 
@@ -3158,15 +3169,18 @@
         el('button', {
           type: 'button',
           className: `range-preset-chip${isActive ? ' is-active' : ''}`,
+          'data-preset-start': p.start,
+          'data-preset-end': p.end,
           text: p.label,
           onClick: () => {
             const endParts = parseDateKey(p.end) || todayParts;
             const nextBase = dual
               ? addMonths(endParts.year, endParts.month, -1)
               : { year: endParts.year, month: endParts.month };
+            const viewChanged = draft.viewYear !== nextBase.year || draft.viewMonth !== nextBase.month;
             draft.viewYear = nextBase.year;
             draft.viewMonth = nextBase.month;
-            applyCustomDateRange(p.start, p.end);
+            applyCustomDateRange(p.start, p.end, { rerenderPopover: viewChanged });
           },
         })
       );
@@ -3339,9 +3353,7 @@
     if (trigger) trigger.setAttribute('aria-expanded', String(Boolean(expanded)));
   }
 
-  function openDeviceRangePicker() {
-    const popover = document.getElementById('device-range-popover');
-    if (!popover) return;
+  function prepareDeviceRangeDraft() {
     const todayKey = getTodayDateKey(state.dashboard);
     const dual = isDualMonthViewport();
     const anchorKey = state.devicesCustomRange?.end || todayKey;
@@ -3372,8 +3384,14 @@
       viewYear: viewBase.year,
       viewMonth: viewBase.month,
     };
-    state.rangePickerOpen = true;
     renderDeviceRangePopover();
+  }
+
+  function openDeviceRangePicker() {
+    const popover = document.getElementById('device-range-popover');
+    if (!popover) return;
+    prepareDeviceRangeDraft();
+    state.rangePickerOpen = true;
 
     if (supportsNativePopover()) {
       try {
@@ -3409,6 +3427,11 @@
     const popover = document.getElementById('device-range-popover');
     if (!popover) return;
     if (supportsNativePopover()) {
+      popover.addEventListener('beforetoggle', (e) => {
+        if (e.newState === 'open') {
+          prepareDeviceRangeDraft();
+        }
+      });
       popover.addEventListener('toggle', (e) => {
         const isOpen = e.newState === 'open';
         state.rangePickerOpen = isOpen;
@@ -3459,6 +3482,7 @@
     const chevronSvg =
       '<svg class="range-trigger-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 
+    const nativePopover = supportsNativePopover();
     const triggerBtn = el('button', {
       type: 'button',
       id: 'devices-range-trigger',
@@ -3466,13 +3490,17 @@
       'aria-pressed': String(isActive),
       'aria-expanded': String(Boolean(state.rangePickerOpen)),
       'aria-controls': 'device-range-popover',
-      onClick: () => {
-        if (state.rangePickerOpen) {
-          closeDeviceRangePicker(true);
-        } else {
-          openDeviceRangePicker();
-        }
-      },
+      ...(nativePopover
+        ? { popovertarget: 'device-range-popover' }
+        : {
+            onClick: () => {
+              if (state.rangePickerOpen) {
+                closeDeviceRangePicker(true);
+              } else {
+                openDeviceRangePicker();
+              }
+            },
+          }),
     });
     triggerBtn.innerHTML = calSvg;
     triggerBtn.appendChild(el('span', { className: 'range-trigger-label', text: dict.rangeLabel }));
